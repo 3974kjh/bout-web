@@ -72,7 +72,6 @@
 		perfOverlayEnabled.set(false);
 		resetPerfSnapshot();
 	});
-
 </script>
 
 <div class="game-page">
@@ -122,6 +121,7 @@
 	:global(body) {
 		margin: 0;
 		overflow: hidden;
+		overscroll-behavior: none;
 	}
 	.game-page {
 		position: fixed;
@@ -133,10 +133,20 @@
 		height: 100%;
 		position: relative;
 		overflow: hidden;
+		/* 터치 조작 중 스크롤·핀치줌·당겨서 새로고침 차단 */
+		touch-action: none;
+		overscroll-behavior: none;
+		-webkit-user-select: none;
+		user-select: none;
+		-webkit-tap-highlight-color: transparent;
 	}
 	.game-canvas {
 		width: 100%;
 		height: 100%;
+	}
+	.game-canvas :global(canvas) {
+		display: block;
+		touch-action: none;
 	}
 	.game-perf-overlay {
 		position: absolute;

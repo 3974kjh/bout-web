@@ -18,8 +18,9 @@ src/
 │   ├── game/
 │   │   ├── core/
 │   │   │   ├── GameEngine.ts     # 메인 루프, 씬·시스템 조율, EventBus 허브
-│   │   │   ├── InputManager.ts   # WASD, Space/C, Shift
-│   │   │   └── CameraController.ts
+│   │   │   ├── InputManager.ts   # WASD, Space/C, Shift + 터치 가상 입력(bridge/virtualInput)
+│   │   │   ├── CameraController.ts
+│   │   │   └── qualityProfile.ts # 모바일 품질 프로필(해상도·그림자·상한) + 동적 해상도 기준
 │   │   ├── entities/
 │   │   │   ├── Player.ts         # 이동·점프·대쉬·글라이드·머리 HUD 스프라이트
 │   │   │   ├── Monster.ts        # AI, 근접/원거리, 보스 AOE, 프레임 태그 기반 시각 LOD
@@ -43,7 +44,8 @@ src/
 │   │   ├── constants/
 │   │   │   └── GameConfig.ts
 │   │   ├── bridge/
-│   │   │   └── EventBus.ts
+│   │   │   ├── EventBus.ts
+│   │   │   └── virtualInput.ts # 터치 조이스틱·버튼 공유 상태 (HUD가 쓰고 InputManager가 읽음)
 │   │   └── ui/
 │   │       └── DamageNumbers.ts  # DOM 부유 숫자 — 동시 개수 상한·스크래치 벡터
 │   ├── domain/
@@ -54,7 +56,8 @@ src/
 │   ├── i18n/
 │   └── components/
 │       ├── HUD/
-│       │   └── HudOverlay.svelte
+│       │   ├── HudOverlay.svelte
+│       │   └── TouchControls.svelte # 가상 조이스틱·점프/대쉬/일시정지 (터치 기기만 표시)
 │       ├── shop/                 # 정비소 Three 미리보기
 │       │   ├── ShopMechPreview.svelte
 │       │   └── ShopEvolutionGuide.svelte

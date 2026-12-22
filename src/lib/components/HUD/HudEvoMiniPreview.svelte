@@ -14,6 +14,7 @@
 		pickSkinnedClip
 	} from '$lib/game/entities/playerSkinned';
 	import { updateSkinnedPlayerEvolution } from '$lib/game/entities/playerSkinnedEvolution';
+	import { getQualityProfile } from '$lib/game/core/qualityProfile';
 
 	type Props = { mechBase: MechBase; level: number };
 	let { mechBase, level }: Props = $props();
@@ -124,8 +125,10 @@
 		const mbPreview = mechBase;
 		setHudEvoCameraView(camera, playerUsesSkinnedGltfForBase(mbPreview));
 
-		const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-		renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+		const quality = getQualityProfile();
+		const renderer = new THREE.WebGLRenderer({ antialias: quality.antialias, alpha: false });
+		// 게임 본체와 별도 WebGL 컨텍스트라 모바일에서는 해상도를 더 낮춘다.
+		renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.isMobile ? 1 : 2));
 		renderer.setSize(w, h);
 		renderer.outputColorSpace = THREE.SRGBColorSpace;
 		host.appendChild(renderer.domElement);
@@ -151,12 +154,17 @@
 		});
 		ro.observe(host);
 
+		let lastRenderAt = 0;
 		const tick = (): void => {
 			if (!alive) return;
+			raf = requestAnimationFrame(tick);
+			// 모바일: 프리뷰는 약 10fps면 충분하다. 본 게임 프레임에 GPU를 양보한다.
+			const now = performance.now();
+			if (quality.isMobile && now - lastRenderAt < 100) return;
+			lastRenderAt = now;
 			const dt = clock.getDelta();
 			if (ctx.mixer) ctx.mixer.update(dt);
 			renderer.render(scene, camera);
-			raf = requestAnimationFrame(tick);
 		};
 
 		const mb0 = mbPreview;
@@ -179,11 +187,11 @@
 					payload.root.rotation.y = FACE_Y;
 					payload.root.scale.setScalar(hudModelScaleFor(mb0));
 					scene.add(payload.root);
-					const idle = pickSkinnedClip(payload.actions, ['Idle', 'Standing', 'idle'], [
-						'idle',
-						'stand',
-						'tpose'
-					]);
+					const idle = pickSkinnedClip(
+						payload.actions,
+						['Idle', 'Standing', 'idle'],
+						['idle', 'stand', 'tpose']
+					);
 					idle?.reset().play();
 					loadComplete = true;
 					tick();

@@ -608,7 +608,9 @@ export class Player {
 		const moving = dx !== 0 || dz !== 0;
 		this.moveIntent = moving;
 		const targetSpd = this.stats.speed * this.upgrades.moveSpeedMult;
-		const targetDir = moving ? new THREE.Vector3(dx, 0, dz).normalize() : new THREE.Vector3();
+		// 조이스틱 기울기(아날로그 크기)를 속도에 반영한다. 키보드 대각선(길이 √2)은 정규화돼 기존과 동일.
+		const targetDir = moving ? new THREE.Vector3(dx, 0, dz) : new THREE.Vector3();
+		if (targetDir.lengthSq() > 1) targetDir.normalize();
 		const targetVel = targetDir.clone().multiplyScalar(targetSpd);
 
 		// 스무스 가속/감속 (lerp)

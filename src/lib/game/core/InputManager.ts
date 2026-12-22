@@ -1,5 +1,6 @@
 import type { InputSettingsState } from '$lib/stores/inputSettings';
 import { DEFAULT_GAMEPAD, DEFAULT_KEYBOARD } from '$lib/stores/inputSettings';
+import { consumeVirtualDash, consumeVirtualJump, getVirtualMove } from '../bridge/virtualInput';
 
 const GP_JUMP = '__GP_JUMP__';
 const GP_DASH = '__GP_DASH__';
@@ -141,6 +142,10 @@ export class InputManager {
 	}
 
 	getMoveXZ(): { x: number; z: number } {
+		// 터치 조이스틱이 기울어져 있으면 그 벡터를 그대로 쓴다 (아날로그 크기 유지).
+		const vm = getVirtualMove();
+		if (vm.x !== 0 || vm.z !== 0) return vm;
+
 		const snap = this.snapshot;
 		const gp = this.getFirstGamepad();
 		const useGp = snap.mode === 'gamepad' && gp != null;
@@ -161,6 +166,7 @@ export class InputManager {
 	}
 
 	dashJustDown(): boolean {
+		if (consumeVirtualDash()) return true;
 		const snap = this.snapshot;
 		const gp = this.getFirstGamepad();
 		const useGp = snap.mode === 'gamepad' && gp != null;
@@ -173,6 +179,7 @@ export class InputManager {
 	}
 
 	jumpJustDown(): boolean {
+		if (consumeVirtualJump()) return true;
 		const snap = this.snapshot;
 		const gp = this.getFirstGamepad();
 		const useGp = snap.mode === 'gamepad' && gp != null;
