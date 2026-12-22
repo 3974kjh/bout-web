@@ -10,13 +10,14 @@ interface Entry {
 const LIFETIME_MS = 1100;
 const RISE_SPEED = 2.8; // world units per second
 /** 동시 DOM 노드 상한 — 다수 피격 시 레이아웃·GC 부담 완화 */
-const MAX_ENTRIES = 48;
+const DEFAULT_MAX_ENTRIES = 48;
 
 export class DamageNumbers {
 	private overlay: HTMLElement;
 	private camera: THREE.PerspectiveCamera;
 	private canvas: HTMLCanvasElement;
 	private entries: Entry[] = [];
+	private readonly maxEntries: number;
 	private readonly _ndcScratch = new THREE.Vector3();
 
 	private listener = (...args: unknown[]): void => {
@@ -24,9 +25,15 @@ export class DamageNumbers {
 		this.spawn(d.pos, d.amount, d.type);
 	};
 
-	constructor(container: HTMLElement, camera: THREE.PerspectiveCamera, canvas: HTMLCanvasElement) {
+	constructor(
+		container: HTMLElement,
+		camera: THREE.PerspectiveCamera,
+		canvas: HTMLCanvasElement,
+		maxEntries: number = DEFAULT_MAX_ENTRIES
+	) {
 		this.camera = camera;
 		this.canvas = canvas;
+		this.maxEntries = Math.max(4, maxEntries);
 
 		this.overlay = document.createElement('div');
 		this.overlay.style.cssText =
@@ -49,7 +56,7 @@ export class DamageNumbers {
 		const size  = isCrit ? '1.6rem' : isDeal ? '1rem' : '1.4rem';
 
 		el.style.cssText = [
-			'position:absolute',
+			'position:absolute','left:0','top:0',
 			`font-family:'Segoe UI',system-ui,sans-serif`,
 			`font-size:${size}`,
 			'font-weight:900',
@@ -62,7 +69,7 @@ export class DamageNumbers {
 		].join(';');
 
 		this.overlay.appendChild(el);
-		if (this.entries.length >= MAX_ENTRIES) {
+		if (this.entries.length >= this.maxEntries) {
 			const victim = this.entries.shift()!;
 			victim.el.remove();
 		}
@@ -91,10 +98,9 @@ export class DamageNumbers {
 			if (ndc.z <= 1) {
 				const x = (ndc.x * 0.5 + 0.5) * cw;
 				const y = (-ndc.y * 0.5 + 0.5) * ch;
-				e.el.style.left = `${x}px`;
-				e.el.style.top = `${y}px`;
+				// left/top 대신 transform만 바꿔 레이아웃 재계산을 피한다 (모바일 DOM 비용).
 				e.el.style.opacity = `${Math.max(0, alpha)}`;
-				e.el.style.transform = `translate(-50%,-100%) scale(${scale})`;
+				e.el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%,-100%) scale(${scale})`;
 			} else {
 				e.el.style.opacity = '0';
 			}

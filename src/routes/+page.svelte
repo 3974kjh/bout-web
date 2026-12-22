@@ -1111,4 +1111,48 @@
 	.foot-meta {
 		letter-spacing: 0.14em;
 	}
+
+	/* ── 모바일·작은 화면: 잘리지 않고 스크롤되게 ─────────────────────────── */
+	@media (max-width: 640px) {
+		.landing {
+			height: auto;
+			max-height: none;
+			min-height: 100dvh;
+			overflow-y: auto;
+			justify-content: flex-start;
+			padding: calc(env(safe-area-inset-top, 0px) + 1rem) 1rem
+				calc(env(safe-area-inset-bottom, 0px) + 1.25rem);
+		}
+		.frame-corners {
+			display: none;
+		}
+		.title {
+			font-size: clamp(2.2rem, 14vw, 3.2rem);
+		}
+		.tagline {
+			font-size: 0.88rem;
+		}
+		.cta,
+		.btn-shop,
+		.btn-rank {
+			min-height: 52px;
+		}
+		.hud-hint {
+			display: none;
+		}
+	}
+
+	/* 가로 모드 폰처럼 높이가 낮은 화면 */
+	@media (max-height: 500px) {
+		.landing {
+			height: auto;
+			max-height: none;
+			min-height: 100dvh;
+			overflow-y: auto;
+			justify-content: flex-start;
+		}
+		.hud-hint {
+			display: none;
+		}
+	}
 </style>

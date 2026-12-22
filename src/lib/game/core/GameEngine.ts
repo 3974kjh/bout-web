@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { get } from 'svelte/store';
 import { inputSettings } from '$lib/stores/inputSettings';
 import { InputManager } from './InputManager';
+import { getQualityProfile, type QualityProfile } from './qualityProfile';
+import { resetVirtualInput } from '../bridge/virtualInput';
 import { CameraController } from './CameraController';
 import { Player } from '../entities/Player';
 import { Monster } from '../entities/Monster';
@@ -47,6 +49,7 @@ export type GameEngineOptions = {
 };
 
 export class GameEngine {
+	private readonly quality: Readonly<QualityProfile> = getQualityProfile();
 	private renderer: THREE.WebGLRenderer;
 	private scene: THREE.Scene;
 	private camera: THREE.PerspectiveCamera;
@@ -146,6 +149,13 @@ export class GameEngine {
 		};
 	}> = [];
 
+	// 동적 해상도 (모바일): 프레임 시간 이동평균으로 렌더 스케일 조절
+	private renderScale = 1;
+	private frameMsEma = 16.7;
+	private dynResCooldownMs = 0;
+	private dynResGoodWindows = 0;
+	private lastFrameAt = 0;
+
 	private animId = 0;
 	private container: HTMLElement;
 	private onFirstFrameRendered?: () => void;
@@ -161,7 +171,15 @@ export class GameEngine {
 	private restartHandler = (): void => {
 		void this.restart();
 	};
-	private resizeHandler  = (): void => this.onResize();
+	private resizeRaf = 0;
+	/** resize·orientationchange·visualViewport가 회전 시 연달아 발화하므로 프레임당 1회로 합친다 */
+	private resizeHandler = (): void => {
+		if (this.resizeRaf) return;
+		this.resizeRaf = requestAnimationFrame(() => {
+			this.resizeRaf = 0;
+			this.onResize();
+		});
+	};
 	private bossDefeatedHandler = (): void => this.onBossDefeated();
 	private upgradeChosenHandler = (...args: unknown[]): void => {
 		const d = args[0] as { id: string };
@@ -197,13 +215,13 @@ export class GameEngine {
 		this.onFirstFrameRendered = options?.onFirstFrameRendered;
 
 		this.renderer = new THREE.WebGLRenderer({
-			antialias: true,
+			antialias: this.quality.antialias,
 			powerPreference: 'high-performance'
 		});
-		/** 레티나 과부하 방지 — 필요 시 품질 프리셋에서 상한 조정 */
-		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+		/** 레티나 과부하 방지 — 모바일 프로필은 상한이 더 낮고 동적 해상도가 추가로 조절 */
+		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.quality.maxPixelRatio));
 		this.renderer.setSize(container.clientWidth, container.clientHeight);
-		this.renderer.shadowMap.enabled = true;
+		this.renderer.shadowMap.enabled = this.quality.shadowsEnabled;
 		this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 		this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 		this.renderer.toneMappingExposure = 1.1;
@@ -218,7 +236,7 @@ export class GameEngine {
 		this.clock = new THREE.Clock();
 		this.input = new InputManager();
 		this.camCtrl = new CameraController(this.camera);
-		this.damageNumbers = new DamageNumbers(container, this.camera, this.renderer.domElement);
+		this.damageNumbers = new DamageNumbers(container, this.camera, this.renderer.domElement, this.quality.maxDamageNumbers);
 
 		this.setupLights();
 		this.initGame();
@@ -226,6 +244,8 @@ export class GameEngine {
 		this.syncVisualThemeTextures();
 
 		window.addEventListener('resize', this.resizeHandler);
+		window.addEventListener('orientationchange', this.resizeHandler);
+		window.visualViewport?.addEventListener('resize', this.resizeHandler);
 		EventBus.on('restart-game', this.restartHandler);
 		EventBus.on('boss-defeated', this.bossDefeatedHandler);
 		EventBus.on('enemy-projectile', this.enemyProjectileHandler);
@@ -236,6 +256,7 @@ export class GameEngine {
 		if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('perf') === '1') {
 			this.perfSampling = true;
 		}
+		this.onResize(); // 초기 세로/가로 비율에 맞는 FOV·픽셀 비율 적용
 		this.animate();
 	}
 
@@ -245,7 +266,7 @@ export class GameEngine {
 
 		const dir = new THREE.DirectionalLight(0xffffff, 2.2);
 		dir.position.set(15, 30, 15);
-		dir.castShadow = true;
+		dir.castShadow = this.quality.shadowsEnabled;
 		/** 2048 대비 GPU 부하 완화 — 실루엣 품질과 트레이드오프 */
 		dir.shadow.mapSize.set(1024, 1024);
 		const sc = dir.shadow.camera;
@@ -285,7 +306,7 @@ export class GameEngine {
 		this.missileHitEffects = [];
 		this.killStreak = 0;
 		this.killStreakTimer = 0;
-		this.waveSystem = new WaveSystem();
+		this.waveSystem = new WaveSystem(this.quality.maxAliveMonsters);
 		this.levelSystem = new LevelSystem();
 		this.survivalTime = 0;
 		this.survivalEmitTimer = 0;
@@ -327,6 +348,7 @@ export class GameEngine {
 
 	private animate = (): void => {
 		this.animId = requestAnimationFrame(this.animate);
+		this.updateDynamicResolution();
 		try {
 			const dt = Math.min(this.clock.getDelta(), 0.05);
 			this.renderSeq++;
@@ -339,8 +361,8 @@ export class GameEngine {
 				// 생존 시간 적산 + HUD emit (500ms 주기)
 				this.survivalTime += dt;
 				this.survivalEmitTimer += dt * 1000;
-				if (this.survivalEmitTimer >= 500) {
-					this.survivalEmitTimer -= 500;
+				if (this.survivalEmitTimer >= this.quality.survivalEmitIntervalMs) {
+					this.survivalEmitTimer -= this.quality.survivalEmitIntervalMs;
 					EventBus.emit('survival-time-update', { seconds: this.survivalTime });
 				}
 
@@ -447,7 +469,7 @@ export class GameEngine {
 
 	private updateMinimap(dt: number): void {
 		this.minimapTimer += dt * 1000;
-		if (this.minimapTimer < 150) return; // 150ms마다 갱신
+		if (this.minimapTimer < this.quality.minimapIntervalMs) return;
 		this.minimapTimer = 0;
 
 		const pp = this.player.group.position;
@@ -1823,14 +1845,84 @@ export class GameEngine {
 	private onResize(): void {
 		const w = this.container.clientWidth;
 		const h = this.container.clientHeight;
+		if (w < 10 || h < 10) return;
 		this.camera.aspect = w / h;
+		// 세로 화면에서는 수평 시야가 좁아지므로 FOV를 넓혀 적 접근을 볼 수 있게 한다.
+		// 데스크톱 좁은 창까지 바꾸지 않도록 모바일 프로필에서만 적용한다.
+		if (this.quality.isMobile) {
+			this.camera.fov = this.camera.aspect < 1 ? 74 : this.camera.aspect < 1.4 ? 68 : 62;
+		}
 		this.camera.updateProjectionMatrix();
-		this.renderer.setSize(w, h);
+		this.applyRenderScale();
 		this.relayoutBackgroundQuads();
 	}
 
+	/** 렌더 버퍼 크기만 바꾼다 (동적 해상도 단계 변경 시 배경 쿼드 재생성 방지) */
+	private applyRenderScale(): void {
+		const w = this.container.clientWidth;
+		const h = this.container.clientHeight;
+		if (w < 10 || h < 10) return;
+		this.renderer.setPixelRatio(
+			Math.min(window.devicePixelRatio, this.quality.maxPixelRatio) * this.renderScale
+		);
+		this.renderer.setSize(w, h);
+	}
+
+	/**
+	 * 동적 해상도: 모바일에서만 동작한다.
+	 * 프레임 시간 EMA가 목표를 넘으면 렌더 스케일을 단계적으로 낮추고,
+	 * 충분히 여유가 있는 구간이 연속될 때만 천천히 되돌린다 (히스테리시스).
+	 */
+	private updateDynamicResolution(): void {
+		if (!this.quality.isMobile) return;
+		const now = performance.now();
+		if (this.lastFrameAt > 0) {
+			const frameMs = now - this.lastFrameAt;
+			// 탭 복귀·셰이더 컴파일 같은 단발 히치는 EMA에 넣지 않는다.
+			if (frameMs <= 100) {
+				this.frameMsEma += (frameMs - this.frameMsEma) * 0.05;
+			}
+		}
+		this.lastFrameAt = now;
+
+		// 일시정지·카드 모달 중에는 스케일을 조절하지 않는다 (EMA만 수렴시켜 재개 시 튀지 않게).
+		if (this.isGameOver || this.isLevelUpPaused || this.isEscapePaused) return;
+
+		this.dynResCooldownMs -= this.frameMsEma;
+		if (this.dynResCooldownMs > 0) return;
+		this.dynResCooldownMs = 1200;
+
+		// 60Hz 기기의 정상 프레임은 16.7ms다. 하향은 20ms(약 50fps 미만)부터,
+		// 상향 복귀는 17.5ms 이하가 이어질 때만 — 두 임계 모두 60Hz에서 도달 가능하다.
+		if (this.frameMsEma > 20 && this.renderScale > this.quality.minRenderScale) {
+			this.renderScale = Math.max(this.quality.minRenderScale, this.renderScale - 0.1);
+			this.dynResGoodWindows = 0;
+			this.applyRenderScale();
+		} else if (this.frameMsEma < 17.5 && this.renderScale < 1) {
+			this.dynResGoodWindows++;
+			if (this.dynResGoodWindows >= 3) {
+				this.renderScale = Math.min(1, this.renderScale + 0.05);
+				this.dynResGoodWindows = 0;
+				this.applyRenderScale();
+			}
+		} else {
+			this.dynResGoodWindows = 0;
+		}
+	}
+
+	private lastBackgroundAspect = 0;
+	private lastBackgroundFov = 0;
+
 	private relayoutBackgroundQuads(): void {
 		if (!this.backgroundQuadGroup || !this.backgroundTexture) return;
+		// 화면 비율·FOV가 그대로면 지오메트리를 다시 만들 이유가 없다.
+		if (
+			Math.abs(this.camera.aspect - this.lastBackgroundAspect) < 0.01 &&
+			this.camera.fov === this.lastBackgroundFov
+		)
+			return;
+		this.lastBackgroundAspect = this.camera.aspect;
+		this.lastBackgroundFov = this.camera.fov;
 		const mesh = this.backgroundQuadGroup.children[0] as THREE.Mesh | undefined;
 		if (!mesh) return;
 		const d = BACKGROUND_QUAD_DISTANCE;
@@ -1845,8 +1937,12 @@ export class GameEngine {
 
 	destroy(): void {
 		cancelAnimationFrame(this.animId);
+		if (this.resizeRaf) cancelAnimationFrame(this.resizeRaf);
 		if (this.firstFrameNotifyRaf) cancelAnimationFrame(this.firstFrameNotifyRaf);
 		window.removeEventListener('resize', this.resizeHandler);
+		window.removeEventListener('orientationchange', this.resizeHandler);
+		window.visualViewport?.removeEventListener('resize', this.resizeHandler);
+		resetVirtualInput();
 		EventBus.off('restart-game', this.restartHandler);
 		EventBus.off('boss-defeated', this.bossDefeatedHandler);
 		EventBus.off('enemy-projectile', this.enemyProjectileHandler);

@@ -99,11 +99,15 @@ const ABS_MAX_ALIVE = 72;
 export class WaveSystem {
 	bossCount = 0;  // 처치한 보스 수 (난이도 지표)
 
+	/** 동시 생존 상한 — 모바일 품질 프로필에서 낮춰 받는다 */
+	private readonly absMaxAlive: number;
+
 	private spawnClock = 0;
 	private spawnInterval = 0.9;
 	private bossClock = 0;
 
-	constructor() {
+	constructor(absMaxAlive: number = ABS_MAX_ALIVE) {
+		this.absMaxAlive = Math.max(8, Math.min(absMaxAlive, ABS_MAX_ALIVE));
 		this.spawnClock = 0.6;
 	}
 
@@ -116,14 +120,15 @@ export class WaveSystem {
 		const bossEvery = BOSS_INTERVAL * brutal.bossSpawnIntervalScale;
 		const spawnBoss = this.bossClock >= bossEvery;
 		if (spawnBoss) this.bossClock -= bossEvery;
+		// 상한 대비 비율로 완화 구간을 잡는다 (모바일 상한 40에서도 같은 곡선).
 		let intervalMul = 1;
-		if (aliveCount > 40) intervalMul = 1.12;
-		if (aliveCount > 50) intervalMul = 1.24;
-		if (aliveCount > 58) intervalMul = 1.38;
+		if (aliveCount > this.absMaxAlive * 0.5625) intervalMul = 1.12;
+		if (aliveCount > this.absMaxAlive * 0.701) intervalMul = 1.24;
+		if (aliveCount > this.absMaxAlive * 0.8125) intervalMul = 1.38;
 		const effInterval = Math.max(0.14, this.spawnInterval * brutal.spawnIntervalMul * intervalMul);
 		const cap = Math.min(
-			ABS_MAX_ALIVE,
-			Math.floor(Math.min(30 + this.bossCount * 12, ABS_MAX_ALIVE) * brutal.maxAliveMul)
+			this.absMaxAlive,
+			Math.floor(Math.min(30 + this.bossCount * 12, this.absMaxAlive) * brutal.maxAliveMul)
 		);
 
 		const spawnMonster = this.spawnClock >= effInterval && aliveCount < cap;
@@ -133,7 +138,7 @@ export class WaveSystem {
 	}
 
 	get maxAlive(): number {
-		return Math.min(30 + this.bossCount * 12, ABS_MAX_ALIVE);
+		return Math.min(30 + this.bossCount * 12, this.absMaxAlive);
 	}
 
 	onBossKilled(): void {

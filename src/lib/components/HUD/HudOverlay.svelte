@@ -16,6 +16,7 @@
 	import AudioSettingsModal from '$lib/components/AudioSettingsModal.svelte';
 	import InputSettingsModal from '$lib/components/InputSettingsModal.svelte';
 	import HudEvoMiniPreview from '$lib/components/HUD/HudEvoMiniPreview.svelte';
+	import TouchControls from '$lib/components/HUD/TouchControls.svelte';
 	import { locale, translate as tr, numberLocaleTag } from '$lib/i18n';
 	import type { MechBase } from '$lib/domain/types';
 
@@ -644,6 +645,8 @@
 			<span class="cleared-text">{tr($locale, 'hud.bossDefeated')}</span>
 		</div>
 	{/if}
+
+	<TouchControls visible={!pauseOpen && !showCards && !gameOver} onPause={togglePause} />
 
 	<!-- ── 일시정지 (ESC) ───────────────────────────────────────────────────── -->
 	{#if pauseOpen}
@@ -1750,5 +1753,141 @@
 	.box button:hover {
 		background: #6af;
 		color: #111;
+	}
+
+	/* ── 모바일·작은 화면 ─────────────────────────────────────────────────── */
+	/* 너비가 넓은 가로 폰(852~932px)도 높이가 낮아 같은 축소가 필요하다 */
+	@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+		.hud-top {
+			padding: calc(env(safe-area-inset-top, 0px) + 8px)
+				calc(env(safe-area-inset-right, 0px) + 10px) 8px calc(env(safe-area-inset-left, 0px) + 10px);
+		}
+		.left-panel {
+			max-width: 46vw;
+		}
+		.left-panel-main {
+			gap: 6px;
+		}
+		.evo-wrap {
+			height: 62px;
+		}
+		.evo-hp-values {
+			font-size: 0.8rem;
+		}
+		.picked-cards-grid {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+			width: min(100%, 132px);
+		}
+		.center-panel {
+			top: calc(env(safe-area-inset-top, 0px) + 8px);
+			max-width: 44vw;
+		}
+		.time-display {
+			font-size: 1.35rem;
+		}
+		.time-label,
+		.kill-stats {
+			display: none;
+		}
+		.right-panel {
+			min-width: 0;
+		}
+		.minimap-wrap,
+		.minimap-canvas {
+			width: 96px;
+			height: 96px;
+		}
+		.exp-bar-wrap {
+			height: 14px;
+		}
+		.boss-text {
+			font-size: 1.4rem;
+			white-space: nowrap;
+		}
+		.streak-banner {
+			font-size: 1.2rem;
+			white-space: nowrap;
+		}
+		/* backdrop blur는 모바일 GPU에서 비싸다 */
+		.pause-overlay,
+		.card-overlay {
+			backdrop-filter: none;
+		}
+		.pause-modal {
+			padding: 20px 18px 22px;
+			max-width: calc(100vw - 32px);
+			max-height: calc(100dvh - 24px);
+			overflow-y: auto;
+			box-sizing: border-box;
+		}
+		.card-overlay {
+			overflow-y: auto;
+			padding: calc(env(safe-area-inset-top, 0px) + 12px) 10px
+				calc(env(safe-area-inset-bottom, 0px) + 12px);
+			box-sizing: border-box;
+		}
+		.card-modal {
+			gap: 10px;
+			padding: 14px 6px 10px;
+			width: 100%;
+			margin: auto;
+		}
+		.card-title {
+			font-size: 1.3rem;
+			text-align: center;
+		}
+		.card-hint {
+			font-size: 0.75rem;
+			text-align: center;
+		}
+		.card-row {
+			flex-wrap: nowrap;
+			gap: 8px;
+			width: 100%;
+		}
+		.upgrade-card {
+			flex: 1 1 0;
+			width: auto;
+			min-width: 0;
+			padding: 12px 8px 10px;
+			gap: 5px;
+		}
+		.card-emoji {
+			font-size: 1.5rem;
+		}
+		.card-name {
+			font-size: 0.82rem;
+			word-break: keep-all;
+		}
+		.card-desc {
+			font-size: 0.68rem;
+			line-height: 1.3;
+		}
+		.box.go-box {
+			padding: 1.1rem 1rem 1.25rem;
+			max-height: calc(100dvh - 32px);
+		}
+		.box h2 {
+			font-size: 1.5rem;
+		}
+	}
+
+	/* 세로 모드: 카드는 세로로 쌓아 설명이 잘리지 않게 */
+	@media (max-width: 640px) and (orientation: portrait) {
+		.card-row {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.upgrade-card {
+			flex: none;
+			width: min(100%, 340px);
+			margin: 0 auto;
+		}
+		.center-panel {
+			max-width: 38vw;
+		}
+		.time-elapsed-row {
+			display: none;
+		}
 	}
 </style>
