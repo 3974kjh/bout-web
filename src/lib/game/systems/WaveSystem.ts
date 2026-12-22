@@ -151,6 +151,22 @@ export class WaveSystem {
 		return this.scale(pool[Math.floor(Math.random() * pool.length)]);
 	}
 
+	/**
+	 * 코어 디펜스 웨이브용 스폰 구성.
+	 * 서바이벌의 보스 처치 기반 스케일과 분리해 웨이브 번호로만 강화한다.
+	 */
+	getDefenseSpawnConfig(wave: number, hpScale: number, attackScale: number, speedScale: number): MonsterConfig {
+		const tier = Math.min(5, Math.floor((Math.max(1, wave) - 1) / 2));
+		const pool = this.buildPool(tier);
+		const cfg = pool[Math.floor(Math.random() * pool.length)];
+		return {
+			...cfg,
+			hp: Math.round(cfg.hp * hpScale),
+			attack: Math.round(cfg.attack * attackScale),
+			speed: Math.min(cfg.speed * speedScale, 14)
+		};
+	}
+
 	getBossConfig(): MonsterConfig {
 		const t = BOSS_TEMPLATES[this.bossCount % BOSS_TEMPLATES.length];
 		const ss = 1 + this.bossCount * 0.50; // 보스 처치마다 50% 강화
@@ -167,8 +183,7 @@ export class WaveSystem {
 		return Math.min(Math.floor(this.bossCount / 2), 4);
 	}
 
-	private buildPool(): MonsterConfig[] {
-		const b = this.bossCount;
+	private buildPool(b: number = this.bossCount): MonsterConfig[] {
 		const pool: MonsterConfig[] = [
 			BETA_MACHINE, BETA_MACHINE, ALPHA_MACHINE, ALPHA_MACHINE,
 			FAST_RUSHER, FAST_RUSHER, LASER_BOY, BOMB_DRONE

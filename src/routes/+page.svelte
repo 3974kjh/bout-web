@@ -71,6 +71,16 @@
 					<span class="cta-label">{tr($locale, 'home.ctaLabel')}</span>
 					<span class="cta-sub">{tr($locale, 'home.ctaSub')}</span>
 				</button>
+				<button
+					type="button"
+					class="btn-shop"
+					onclick={() => goto('/game?mode=defense')}
+				>
+					<span class="btn-shop-row">
+						<span class="btn-shop-label">{tr($locale, 'home.defenseLabel')}</span>
+					</span>
+					<span class="btn-shop-hint">{tr($locale, 'home.defenseSub')}</span>
+				</button>
 				<button type="button" class="btn-shop" onclick={() => goto('/shop')}>
 					<span class="btn-shop-row">
 						<svg class="btn-shop-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">

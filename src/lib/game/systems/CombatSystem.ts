@@ -32,7 +32,9 @@ export class CombatSystem {
 			const dx = pp.x - mx,
 				dy = pp.y - my,
 				dz = pp.z - mz;
-			if (dx * dx + dy * dy + dz * dz > hitR2) continue;
+			// 비행 적은 급강하 공격으로 보고 높이를 무시한다
+			const dist2 = m.config.isFlying ? dx * dx + dz * dz : dx * dx + dy * dy + dz * dz;
+			if (dist2 > hitR2) continue;
 
 			const knockDir = new THREE.Vector3(dx, 0, dz);
 			if (knockDir.lengthSq() < 1e-10) continue;

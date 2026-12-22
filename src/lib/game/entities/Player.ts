@@ -64,7 +64,9 @@ export class Player {
 		moveSpeedMult: 1.0,
 		maxHpMult: 1.0,
 		pendingHealPct: 0,
-		dashCooldownMult: 1.0
+		dashCooldownMult: 1.0,
+		turretDamageMult: 1.0,
+		turretRangeMult: 1.0
 	};
 
 	// 대쉬
@@ -888,7 +890,7 @@ export class Player {
 			isExplosive: false, explosionRadius: 3.0, missileScale: 1.0,
 			spreadShot: false, collectRange: 1.8, magnetRange: 5.0,
 			moveSpeedMult: 1.0, maxHpMult: 1.0, pendingHealPct: 0,
-			dashCooldownMult: 1.0
+			dashCooldownMult: 1.0, turretDamageMult: 1.0, turretRangeMult: 1.0
 		};
 		if (playerUsesSkinnedGltfForBase(this.mechBase)) void this.beginSkinnedLoad();
 	}

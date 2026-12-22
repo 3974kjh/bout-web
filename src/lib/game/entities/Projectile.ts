@@ -22,6 +22,14 @@ export class Projectile {
 	/** 플레이어 미사일 전용 */
 	isPlayer: boolean;
 	pierceLeft: number;
+	/** 코어 디펜스 타워 속성 (기본값이면 없음) */
+	splashRadius = 0;
+	splashDamageRatio = 0;
+	slowFactor = 1;
+	slowDurationMs = 0;
+	chainCount = 0;
+	chainRange = 0;
+	chainDamageRatio = 0;
 	hitIds = new Set<string>();
 
 	private velocity: THREE.Vector3;

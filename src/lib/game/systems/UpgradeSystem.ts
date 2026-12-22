@@ -212,6 +212,26 @@ const ALL_UPGRADES: UpgradeCardDef[] = [
 	}
 ];
 
+/** 코어 디펜스 전용 카드 — 디펜스 모드에서만 풀에 들어간다 */
+const DEFENSE_UPGRADES: UpgradeCardDef[] = [
+	{
+		id: 'turret_damage',
+		name: '타워 화력 강화',
+		description: '모든 타워 데미지 +35%',
+		emoji: '🗼',
+		rarity: 'rare',
+		apply: (u) => { u.turretDamageMult *= 1.35; }
+	},
+	{
+		id: 'turret_range',
+		name: '타워 사거리 확장',
+		description: '모든 타워 사거리 +25%',
+		emoji: '📡',
+		rarity: 'common',
+		apply: (u) => { u.turretRangeMult *= 1.25; }
+	}
+];
+
 /** 정비소·설정 UI용 전체 카드 목록 */
 export function getAllCardsCatalog(): UpgradeCardInfo[] {
 	return ALL_UPGRADES.map((c) => ({
@@ -224,10 +244,15 @@ export function getAllCardsCatalog(): UpgradeCardInfo[] {
 }
 
 /** 랜덤 선택 (희귀도 가중 + `favoredIds`에 추가 가중) */
-export function getRandomCards(count = 3, favoredIds: string[] = []): UpgradeCardInfo[] {
-	const favor = new Set(favoredIds.filter((id) => ALL_UPGRADES.some((c) => c.id === id)));
+export function getRandomCards(
+	count = 3,
+	favoredIds: string[] = [],
+	includeDefense = false
+): UpgradeCardInfo[] {
+	const catalog = includeDefense ? [...ALL_UPGRADES, ...DEFENSE_UPGRADES] : ALL_UPGRADES;
+	const favor = new Set(favoredIds.filter((id) => catalog.some((c) => c.id === id)));
 	const pool: UpgradeCardDef[] = [];
-	for (const card of ALL_UPGRADES) {
+	for (const card of catalog) {
 		let weight = card.rarity === 'epic' ? 1 : card.rarity === 'rare' ? 3 : 6;
 		if (favor.has(card.id)) weight += 10;
 		for (let i = 0; i < weight; i++) pool.push(card);
@@ -246,13 +271,15 @@ export function getRandomCards(count = 3, favoredIds: string[] = []): UpgradeCar
 
 /** ID로 업그레이드 적용 */
 export function applyUpgrade(upgrades: PlayerUpgrades, id: string): void {
-	const card = ALL_UPGRADES.find((c) => c.id === id);
+	const card =
+		ALL_UPGRADES.find((c) => c.id === id) ?? DEFENSE_UPGRADES.find((c) => c.id === id);
 	if (card) card.apply(upgrades);
 }
 
 /** HUD·이벤트용 카드 메타 */
 export function getUpgradePickInfo(id: string): Pick<UpgradeCardInfo, 'name' | 'emoji' | 'rarity'> | undefined {
-	const c = ALL_UPGRADES.find((x) => x.id === id);
+	const c =
+		ALL_UPGRADES.find((x) => x.id === id) ?? DEFENSE_UPGRADES.find((x) => x.id === id);
 	return c ? { name: c.name, emoji: c.emoji, rarity: c.rarity } : undefined;
 }
 

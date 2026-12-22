@@ -35,6 +35,8 @@ export class Monster {
 	maxHp: number;
 	aiState: MonsterAIState = 'chase'; // start chasing immediately
 	id: string;
+	/** 코어 디펜스 모드 타겟 구분 (서바이벌에서는 항상 'player') */
+	defenseTarget: 'player' | 'core' = 'player';
 
 	private velocityY = 0;
 	private isOnGround = true;
@@ -56,6 +58,24 @@ export class Monster {
 	private lastHpRatio = -1;
 	private moveVel = new THREE.Vector3();
 	private dangerRing!: THREE.Mesh;
+	// 비행 적 전용 (날개/블롭 섀도)
+	private wingL: THREE.Mesh | null = null;
+	private wingR: THREE.Mesh | null = null;
+	private blobShadow: THREE.Mesh | null = null;
+	private flyPhase = Math.random() * Math.PI * 2;
+	// 상태이상: 감속 (대공 타워). 중첩은 곱연산 없이 가장 강한 것만, 지속시간 갱신
+	private slowFactor = 1;
+	private slowMsLeft = 0;
+
+	/** 감속 부여 — 더 강한 감속이 우선하고 지속시간은 갱신된다 */
+	applySlow(factor: number, durationMs: number): void {
+		if (factor < this.slowFactor || this.slowMsLeft <= 0) this.slowFactor = factor;
+		this.slowMsLeft = Math.max(this.slowMsLeft, durationMs);
+	}
+
+	get isSlowed(): boolean {
+		return this.slowMsLeft > 0;
+	}
 	/** 링 기본 로컬 Y (발밑 기준) — surface 보정은 매 프레임 더함 */
 	private dangerRingBaseY = 0;
 
@@ -128,6 +148,36 @@ export class Monster {
 		this.hpBar.renderOrder = 101;
 		this.group.add(this.hpBar);
 		this.drawHpBar(1.0);
+
+		if (config.isFlying) {
+			// 날개 2장 + 바닥 블롭 섀도 — 지상 적과 한눈에 구분
+			const wingGeo = new THREE.BoxGeometry(1.7 * config.scale, 0.08, 0.62 * config.scale);
+			const wingMat = new THREE.MeshStandardMaterial({
+				color: config.accentColor,
+				emissive: new THREE.Color(config.accentColor),
+				emissiveIntensity: 0.55,
+				roughness: 0.4,
+				metalness: 0.5
+			});
+			this.wingL = new THREE.Mesh(wingGeo, wingMat);
+			this.wingL.position.set(-1.05 * config.scale, 1.55 * config.scale, 0);
+			this.wingR = new THREE.Mesh(wingGeo, wingMat);
+			this.wingR.position.set(1.05 * config.scale, 1.55 * config.scale, 0);
+			this.group.add(this.wingL, this.wingR);
+
+			const shadowGeo = new THREE.CircleGeometry(0.95 * config.scale, 20);
+			const shadowMat = new THREE.MeshBasicMaterial({
+				color: 0x000000,
+				transparent: true,
+				opacity: 0.38,
+				depthWrite: false
+			});
+			this.blobShadow = new THREE.Mesh(shadowGeo, shadowMat);
+			this.blobShadow.rotation.x = -Math.PI / 2;
+			this.blobShadow.renderOrder = 2;
+			this.group.add(this.blobShadow);
+			this.group.position.y = config.flyHeight ?? 5.2;
+		}
 	}
 
 	private drawHpBar(ratio: number): void {
@@ -150,8 +200,24 @@ export class Monster {
 		this.hpBarTex.needsUpdate = true;
 	}
 
-	/** @param frameTag `simFrame + monsterIndex` — 원거리 일반몹 시각 연산(링·애니) 격프레임 */
-	update(dt: number, targetPos: THREE.Vector3, stage: StageQuery, frameTag = 0): void {
+	/**
+	 * @param frameTag `simFrame + monsterIndex` — 원거리 일반몹 시각 연산(링·애니) 격프레임
+	 * @param opts.speedMult 감속 포탑 오라 등 이동속도 배율 (기본 1)
+	 * @param opts.attackRange 근접 공격 개시 거리 오버라이드 (코어처럼 큰 타겟용)
+	 */
+	update(
+		dt: number,
+		targetPos: THREE.Vector3,
+		stage: StageQuery,
+		frameTag = 0,
+		opts?: { speedMult?: number; attackRange?: number }
+	): void {
+		if (this.slowMsLeft > 0) {
+			this.slowMsLeft -= dt * 1000;
+			if (this.slowMsLeft <= 0) this.slowFactor = 1;
+		}
+		const speedMult = (opts?.speedMult ?? 1) * (this.slowMsLeft > 0 ? this.slowFactor : 1);
+		const attackRange = opts?.attackRange ?? this.config.attackRange;
 		if (this.hp <= 0) return;
 		const ms = dt * 1000;
 		this.stateTimer += ms;
@@ -165,6 +231,12 @@ export class Monster {
 				this.parts.bodyMat.emissive.setHex(0x000000);
 				this.parts.bodyMat.emissiveIntensity = 0;
 			}
+		} else if (this.slowMsLeft > 0) {
+			this.parts.bodyMat.emissive.setHex(0x1166aa);
+			this.parts.bodyMat.emissiveIntensity = 0.85;
+		} else if (this.parts.bodyMat.emissiveIntensity !== 0) {
+			this.parts.bodyMat.emissive.setHex(0x000000);
+			this.parts.bodyMat.emissiveIntensity = 0;
 		}
 
 		const dx = targetPos.x - this.group.position.x;
@@ -185,7 +257,7 @@ export class Monster {
 				break;
 
 		case 'chase': {
-			if (dist < this.config.attackRange) {
+			if (dist < attackRange) {
 				// 보스는 근접 공격 없이 AOE만 — attack 상태 전환 건너뜀
 				if (!this.config.isBoss) {
 					this.moveVel.set(0, 0, 0);
@@ -193,7 +265,7 @@ export class Monster {
 					break;
 				}
 			}
-		{
+		if (!this.config.isFlying) {
 			// 끼임 감지: 0.5초마다 이동 거리 체크
 			this.stuckTimer += ms;
 			if (this.stuckTimer >= 500) {
@@ -248,7 +320,7 @@ export class Monster {
 			} else {
 				moveDir = new THREE.Vector3(dx, 0, dz).normalize();
 			}
-			const targetVel = moveDir.clone().multiplyScalar(this.config.speed);
+			const targetVel = moveDir.clone().multiplyScalar(this.config.speed * speedMult);
 			this.moveVel.lerp(targetVel, 0.14);
 			moveX = this.moveVel.x * dt;
 			moveZ = this.moveVel.z * dt;
@@ -272,7 +344,7 @@ export class Monster {
 				if (this.stateTimer < chargeEnd) {
 					// 돌진 단계: 플레이어 쪽으로 빠르게 이동
 					if (dist > 1.2) {
-						const chargeSpd = this.config.speed * (isHeavyAttacker ? 2.2 : 2.8);
+						const chargeSpd = this.config.speed * speedMult * (isHeavyAttacker ? 2.2 : 2.8);
 						const dir = new THREE.Vector3(dx, 0, dz).normalize();
 						moveX = dir.x * chargeSpd * dt;
 						moveZ = dir.z * chargeSpd * dt;
@@ -327,8 +399,20 @@ export class Monster {
 				break;
 		}
 
+		if (this.config.isFlying) {
+			// 벽/지형 위를 통과 — XZ만 이동하고 높이는 호버링
+			this.group.position.x += moveX;
+			this.group.position.z += moveZ;
+			this.flyPhase += dt * 9 * (this.slowMsLeft > 0 ? 0.55 : 1);
+			const flyH = this.config.flyHeight ?? 5.2;
+			this.group.position.y = flyH + Math.sin(this.flyPhase * 0.55) * 0.28;
+			const flap = Math.sin(this.flyPhase) * 0.65;
+			if (this.wingL) this.wingL.rotation.z = flap;
+			if (this.wingR) this.wingR.rotation.z = -flap;
+			const gy = stage.getGroundHeight(this.group.position.x, this.group.position.z, flyH);
+			if (this.blobShadow) this.blobShadow.position.y = gy - this.group.position.y + 0.06;
+		} else if (moveX !== 0 || moveZ !== 0) {
 		// 플랫폼 충돌 해결 (장애물 이동 제한 + 점프 돌파)
-		if (moveX !== 0 || moveZ !== 0) {
 			const fromX = this.group.position.x;
 			const fromZ = this.group.position.z;
 			const toX   = fromX + moveX;
@@ -382,6 +466,7 @@ export class Monster {
 			this.group.position.z = resolved.z;
 		}
 
+		if (!this.config.isFlying) {
 		if (!this.isOnGround) this.velocityY += GRAVITY * dt;
 		this.group.position.y += this.velocityY * dt;
 		let gy = stage.getGroundHeight(
@@ -429,6 +514,7 @@ export class Monster {
 
 		// 발 좌표 = group.y(발밑). 링/시각과 동일하게 발판 상면에 맞춤 (점프 착지 후에도 플레이어 링 로직과 일치)
 		this.alignFeetToGroundSurface(stage);
+		}
 
 		const b = stage.bounds;
 		this.group.position.x = Math.max(b.minX, Math.min(b.maxX, this.group.position.x));
@@ -449,7 +535,7 @@ export class Monster {
 				}
 			}
 			// 2) 근접 AOE — 공격 범위 내 진입 시 더 빠른 주기
-			if (dist < this.config.attackRange) {
+			if (dist < attackRange) {
 				this.proxAoeTimer += ms;
 				const proxCool = coolMs * 0.40;
 				if (this.proxAoeTimer >= proxCool) {
@@ -619,6 +705,19 @@ export class Monster {
 	}
 
 	private updateDangerRing(stage: StageQuery, horizontalDist: number, frameTag = 0): void {
+		if (this.config.isFlying) {
+			const gy = stage.getGroundHeight(
+				this.group.position.x,
+				this.group.position.z,
+				this.config.flyHeight ?? 5.2
+			);
+			this.dangerRing.position.y = gy - this.group.position.y + 0.09;
+			const mat = this.dangerRing.material as THREE.MeshBasicMaterial;
+			const isAttacking = this.aiState === 'attack';
+			const targetOpacity = isAttacking ? 0.7 : this.aiState === 'chase' ? 0.18 : 0;
+			mat.opacity += (targetOpacity - mat.opacity) * 0.12;
+			return;
+		}
 		// 원거리는 링이 거의 안 보이므로 getGroundHeight 2회/프레임 생략 (다수 몹 시 CPU 절감)
 		if (horizontalDist > 36) {
 			const mat = this.dangerRing.material as THREE.MeshBasicMaterial;

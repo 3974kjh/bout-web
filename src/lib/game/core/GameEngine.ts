@@ -15,6 +15,13 @@ import { PlatformHealthPotion, PlatformCardCache } from '../entities/PlatformLoo
 import { CombatSystem } from '../systems/CombatSystem';
 import { LevelSystem } from '../systems/LevelSystem';
 import { WaveSystem } from '../systems/WaveSystem';
+import { DefenseSystem } from '../systems/DefenseSystem';
+import {
+	DEFENSE,
+	defenseWavePlan,
+	type DefenseBuildKind,
+	type GameMode
+} from '../constants/DefenseConfig';
 import { calculateStats } from '../systems/PartsSystem';
 import { applyUpgrade, getRandomCards } from '../systems/UpgradeSystem';
 import { missileColorForSkin } from '../shopSettings';
@@ -46,6 +53,8 @@ type BossAoeKind = NonNullable<MonsterConfig['bossAnimalType']>;
 export type GameEngineOptions = {
 	/** 첫 `renderer.render` 직후 1회 — 초기 로딩 UI 해제용 */
 	onFirstFrameRendered?: () => void;
+	/** 기본값 survival. defense는 코어 디펜스 프로토타입 */
+	mode?: GameMode;
 };
 
 export class GameEngine {
@@ -69,6 +78,20 @@ export class GameEngine {
 	private waveSystem!: WaveSystem;
 	private levelSystem!: LevelSystem;
 
+	// ── 코어 디펜스 모드 상태 (서바이벌에서는 defense=null) ──
+	private readonly mode: GameMode;
+	private defense: DefenseSystem | null = null;
+	private defensePhase: 'prep' | 'wave' = 'prep';
+	private defenseWave = 1;
+	private prepTimer = 0;
+	private spawnQueue = 0;
+	private spawnTimer = 0;
+	private bossPending = false;
+	private bossSpawnTimer = 0;
+	private spawnDirs: number[] = [];
+	private waveCoreHpAtStart: number = DEFENSE.coreMaxHp;
+	private defenseStateTimer = 0;
+
 	private isGameOver = false;
 	private isLevelUpPaused = false;
 	private isEscapePaused = false;
@@ -80,6 +103,8 @@ export class GameEngine {
 	private killStreakTimer = 0;       // 연속 처치 리셋 타이머 (ms)
 	private killEffects: { mesh: THREE.Mesh; life: number }[] = [];
 	private missileHitEffects: { mesh: THREE.Mesh; life: number }[] = [];
+	/** 하이브리드 타워 전기 연쇄 이펙트 */
+	private chainEffects: { line: THREE.Line; life: number }[] = [];
 	private normalMonsterKills = 0;
 	private bossKillsByType: Record<BossAoeKind, number> = {
 		bear: 0,
@@ -209,10 +234,52 @@ export class GameEngine {
 	private pauseSetHandler = (...args: unknown[]): void => {
 		this.isEscapePaused = !!(args[0] as { paused: boolean }).paused;
 	};
+	private defenseBuildHandler = (...args: unknown[]): void => {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
+		const kind = (args[0] as { kind: DefenseBuildKind }).kind;
+		this.defense.tryBuild(
+			kind,
+			this.player.group.position,
+			this.player.facing.x,
+			this.player.facing.z,
+			this.groundYAt,
+			this.defensePhase
+		);
+		this.emitDefenseState();
+	};
+	private defenseRepairHandler = (): void => {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
+		this.defense.tryRepair(this.player.group.position);
+		this.emitDefenseState();
+	};
+	private defenseReclaimHandler = (): void => {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
+		this.defense.tryReclaim(this.defensePhase);
+		this.emitDefenseState();
+	};
+	private defenseUpgradeHandler = (): void => {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
+		this.defense.tryUpgrade(this.defensePhase);
+		this.emitDefenseState();
+	};
+	private defenseEvolveHandler = (...args: unknown[]): void => {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
+		const mode = (args[0] as { mode: 'ground' | 'air' }).mode;
+		this.defense.tryEvolve(mode);
+		this.emitDefenseState();
+	};
+	private defensePreviewKindHandler = (...args: unknown[]): void => {
+		if (!this.defense) return;
+		const kind = (args[0] as { kind: DefenseBuildKind | null }).kind;
+		this.defense.setPreviewKind(kind);
+	};
+	private groundYAt = (x: number, z: number): number =>
+		this.stage.getGroundHeight(x, z, this.player.group.position.y + 2);
 
 	constructor(container: HTMLElement, options?: GameEngineOptions) {
 		this.container = container;
 		this.onFirstFrameRendered = options?.onFirstFrameRendered;
+		this.mode = options?.mode ?? 'survival';
 
 		this.renderer = new THREE.WebGLRenderer({
 			antialias: this.quality.antialias,
@@ -253,6 +320,12 @@ export class GameEngine {
 		EventBus.on('player-hit', this.playerHitHandler);
 		EventBus.on('player-boundary-fall', this.boundaryFallShakeHandler);
 		EventBus.on('game-pause-set', this.pauseSetHandler);
+		EventBus.on('defense-build', this.defenseBuildHandler);
+		EventBus.on('defense-repair', this.defenseRepairHandler);
+		EventBus.on('defense-reclaim', this.defenseReclaimHandler);
+		EventBus.on('defense-upgrade', this.defenseUpgradeHandler);
+		EventBus.on('defense-evolve', this.defenseEvolveHandler);
+		EventBus.on('defense-preview-kind', this.defensePreviewKindHandler);
 		if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('perf') === '1') {
 			this.perfSampling = true;
 		}
@@ -296,7 +369,12 @@ export class GameEngine {
 
 		const emptyParts: MechParts = { head: null, body: null, arm: null, leg: null, weapon: null };
 		const stats = calculateStats(shop.mechBase, emptyParts);
-		this.player = new Player(this.scene, new THREE.Vector3(0, 0, 20), stats, shop.mechBase);
+		this.player = new Player(
+			this.scene,
+			new THREE.Vector3(0, 0, this.mode === 'defense' ? 12 : 20),
+			stats,
+			shop.mechBase
+		);
 
 		this.monsters = [];
 		this.projectiles = [];
@@ -315,8 +393,62 @@ export class GameEngine {
 		this.platformCardSpawnAcc = 0;
 		this.platformCardNextIn = 28 + Math.random() * 10;
 
-		// 초기 웨이브 몬스터
-		const initialConfigs: MonsterConfig[] = [
+		if (this.mode === 'defense') {
+			this.defense = new DefenseSystem(
+				this.scene,
+				(origin, target, damage, speed, kind, level, evolved) => {
+					const cfg = DEFENSE.turrets[kind];
+					const aimY = 1.0 + 0.5 * target.config.scale;
+					const dir = new THREE.Vector3(
+						target.group.position.x - origin.x,
+						target.group.position.y + aimY - origin.y,
+						target.group.position.z - origin.z
+					).normalize();
+					const proj = new Projectile(
+						this.scene,
+						origin.clone(),
+						dir,
+						speed,
+						damage,
+						cfg.color,
+						true,
+						0,
+						0.9,
+						target.group
+					);
+					// 타워 개념: 지상=범위, 대공=감속, 하이브리드=전기 연쇄
+					// 강화 단계마다 개념 효과도 강해진다
+					proj.splashRadius =
+						cfg.splashRadius > 0
+							? (cfg.splashRadius + (level - 1) * 0.6) *
+								(evolved === 'ground' ? DEFENSE.evolution.groundSplashMult : 1)
+							: 0;
+					proj.splashDamageRatio = cfg.splashDamageRatio;
+					proj.slowFactor =
+						evolved === 'air'
+							? DEFENSE.evolution.airSlowFactor
+							: Math.max(0.3, cfg.slowFactor - (level - 1) * 0.07);
+					proj.slowDurationMs = cfg.slowDurationMs + (level - 1) * 300;
+					proj.chainCount = cfg.chainCount > 0 ? cfg.chainCount + (level >= 3 ? 1 : 0) : 0;
+					proj.chainRange = cfg.chainRange;
+					proj.chainDamageRatio = cfg.chainDamageRatio;
+					this.playerProjectiles.push(proj);
+				}
+			);
+			this.defensePhase = 'prep';
+			this.defenseWave = 1;
+			this.prepTimer = DEFENSE.firstPrepSec;
+			this.spawnQueue = 0;
+			this.bossPending = false;
+			this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(1).directionCount);
+			this.waveCoreHpAtStart = this.defense.coreHp;
+			this.defenseStateTimer = 0;
+		} else {
+			this.defense = null;
+		}
+
+		// 초기 웨이브 몬스터 (디펜스는 준비 단계 후 웨이브로 진입)
+		const initialConfigs: MonsterConfig[] = this.mode === 'defense' ? [] : [
 			{ name: '베타 머신', hp: 35, attack: 10, defense: 3, speed: 3.8, detectionRange: 22, attackRange: 2.5, bodyColor: 0xcc6611, accentColor: 0xeeaa44, scale: 1.15 },
 			{ name: '베타 머신', hp: 35, attack: 10, defense: 3, speed: 3.8, detectionRange: 22, attackRange: 2.5, bodyColor: 0xcc6611, accentColor: 0xeeaa44, scale: 1.15 },
 			{ name: '알파 머신', hp: 30, attack: 12, defense: 2, speed: 5.0, detectionRange: 26, attackRange: 2.2, bodyColor: 0xaa1111, accentColor: 0x222222, scale: 1.1 },
@@ -335,6 +467,35 @@ export class GameEngine {
 		// HUD·난이도용 levelSystem.level 과 3D 진화 단계(Player) 동기화
 		this.player.setLevel(this.levelSystem.level);
 		this.emitExpUpdate();
+		if (this.defense) this.emitDefenseState();
+	}
+
+	private pickSpawnDirs(count: number): number[] {
+		const base = Math.random() * Math.PI * 2;
+		const dirs: number[] = [];
+		for (let i = 0; i < count; i++) {
+			dirs.push(base + (i * Math.PI * 2) / count + (Math.random() - 0.5) * 0.5);
+		}
+		return dirs;
+	}
+
+	private emitDefenseState(): void {
+		if (!this.defense) return;
+		EventBus.emit('defense-state', {
+			...this.defense.snapshot(this.defensePhase),
+			wave: this.defenseWave,
+			finalWave: DEFENSE.finalWave,
+			phase: this.defensePhase,
+			prepRemaining: this.defensePhase === 'prep' ? Math.ceil(this.prepTimer) : 0,
+			remaining:
+				this.defensePhase === 'wave'
+					? this.spawnQueue + (this.bossPending ? 1 : 0) + this.combat.aliveCount()
+					: 0,
+			spawnDirs: [...this.spawnDirs],
+			enemyCount: defenseWavePlan(this.defenseWave).enemyCount,
+			flyingCount: defenseWavePlan(this.defenseWave).flyingCount,
+			hasBoss: defenseWavePlan(this.defenseWave).hasBoss
+		});
 	}
 
 	private emitKillStats(): void {
@@ -369,21 +530,41 @@ export class GameEngine {
 				let mi = 0;
 				for (const m of this.monsters) {
 					if (!m.isDead()) {
-						m.update(dt, this.player.group.position, this.stage, this.simFrame + mi);
+						if (this.defense) {
+							const target =
+								m.defenseTarget === 'core'
+									? this.defense.corePos
+									: this.player.group.position;
+							const waypoint = this.defense.steerWaypoint(
+								m,
+								target,
+								m.defenseTarget === 'core'
+							);
+							m.update(dt, waypoint, this.stage, this.simFrame + mi, {
+								attackRange:
+									m.defenseTarget === 'core' && !m.config.isRanged
+										? DEFENSE.coreRadius + m.config.attackRange * 0.7
+										: undefined
+							});
+						} else {
+							m.update(dt, this.player.group.position, this.stage, this.simFrame + mi);
+						}
 						mi++;
 					}
 				}
 
 				this.combat.update();
+				if (this.defense) this.updateDefense(dt);
 				this.updateAutoFire(dt);
 				this.updatePlayerProjectiles(dt);
 				this.updateEnemyProjectiles(dt);
 				this.updateExpShards(dt);
 				this.updatePlatformLoot(dt);
 				this.handleDeaths();
-				this.updateWaveSystem(dt);
+				if (!this.defense) this.updateWaveSystem(dt);
 				this.updateKillEffects(dt);
 				this.updateMissileHitEffects(dt);
+				this.updateChainLightning(dt);
 				this.updateKillStreak(dt);
 				this.updateAoeEffects(dt);
 				this.updateBossStrikeAnims(dt);
@@ -489,10 +670,23 @@ export class GameEngine {
 			player: { x: pp.x, z: pp.z, fx: this.player.facing.x, fz: this.player.facing.z },
 			monsters: this.monsters
 				.filter((m) => !m.isDead())
-				.map((m) => ({ x: m.group.position.x, z: m.group.position.z, isBoss: !!m.config.isBoss })),
+				.map((m) => ({
+					x: m.group.position.x,
+					z: m.group.position.z,
+					isBoss: !!m.config.isBoss,
+					isFlying: !!m.config.isFlying
+				})),
 			bounds: this.stage.bounds,
 			viewport: { x: pp.x, z: pp.z, halfW: 30, halfD: 22 },
-			loot
+			loot,
+			defense: this.defense
+				? {
+						core: { x: this.defense.corePos.x, z: this.defense.corePos.z },
+						...this.defense.structurePositions(),
+						spawnDirs: [...this.spawnDirs],
+						phase: this.defensePhase
+					}
+				: undefined
 		});
 	}
 
@@ -737,6 +931,20 @@ export class GameEngine {
 						if (isCrit) this.camCtrl.shake(0.18, 120);
 
 						if (u.isExplosive) this.triggerExplosion(p.mesh.position.clone(), u.explosionRadius, dmg);
+						// 코어 디펜스 타워 개념: 범위/감속/전기 연쇄
+						if (p.splashRadius > 0) {
+							this.triggerExplosion(
+								p.mesh.position.clone(),
+								p.splashRadius,
+								Math.ceil(dmg * p.splashDamageRatio),
+								m.id,
+								true
+							);
+						}
+						if (p.slowDurationMs > 0) m.applySlow(p.slowFactor, p.slowDurationMs);
+						if (p.chainCount > 0) {
+							this.chainLightning(m, dmg, p.chainCount, p.chainRange, p.chainDamageRatio);
+						}
 
 						if (p.pierceLeft > 0) {
 							p.pierceLeft--;
@@ -750,9 +958,16 @@ export class GameEngine {
 		}
 	}
 
-	private triggerExplosion(center: THREE.Vector3, radius: number, dmg: number): void {
+	private triggerExplosion(
+		center: THREE.Vector3,
+		radius: number,
+		dmg: number,
+		excludeId?: string,
+		groundOnly = false
+	): void {
 		for (const m of this.monsters) {
-			if (m.isDead()) continue;
+			if (m.isDead() || m.id === excludeId) continue;
+			if (groundOnly && m.config.isFlying) continue;
 			const dist = m.group.position.distanceTo(center);
 			if (dist < radius) {
 				const explosionDmg = Math.ceil(dmg * (1 - dist / radius));
@@ -765,6 +980,75 @@ export class GameEngine {
 			amount: Math.ceil(dmg * 0.5),
 			type: 'deal'
 		});
+	}
+
+	/** 전기 연쇄 — 가까운 적으로 튀며 단계마다 피해 감소. 공중/지상 모두 적용 */
+	private chainLightning(
+		from: Monster,
+		baseDmg: number,
+		chainCount: number,
+		range: number,
+		ratio: number
+	): void {
+		const hit = new Set<string>([from.id]);
+		let current = from;
+		let dmg = baseDmg;
+		for (let i = 0; i < chainCount; i++) {
+			let best: Monster | null = null;
+			let bestD2 = range * range;
+			for (const m of this.monsters) {
+				if (m.isDead() || hit.has(m.id)) continue;
+				const dx = m.group.position.x - current.group.position.x;
+				const dz = m.group.position.z - current.group.position.z;
+				const d2 = dx * dx + dz * dz;
+				if (d2 < bestD2) {
+					bestD2 = d2;
+					best = m;
+				}
+			}
+			if (!best) break;
+			dmg = Math.max(1, Math.ceil(dmg * ratio));
+			const a = current.group.position.clone().add(new THREE.Vector3(0, 1.4, 0));
+			const b = best.group.position.clone().add(new THREE.Vector3(0, 1.4, 0));
+			const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+			const line = new THREE.Line(
+				geo,
+				new THREE.LineBasicMaterial({ color: 0xd9aaff, transparent: true, opacity: 0.95 })
+			);
+			line.renderOrder = 50;
+			this.scene.add(line);
+			this.chainEffects.push({ line, life: 0.14 });
+			const knock = new THREE.Vector3()
+				.subVectors(best.group.position, current.group.position)
+				.setY(0)
+				.normalize();
+			best.takeDamage(dmg, knock, false);
+			hit.add(best.id);
+			current = best;
+		}
+	}
+
+	private updateChainLightning(dt: number): void {
+		for (let i = this.chainEffects.length - 1; i >= 0; i--) {
+			const ef = this.chainEffects[i];
+			ef.life -= dt;
+			(ef.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, ef.life / 0.14);
+			if (ef.life <= 0) {
+				this.scene.remove(ef.line);
+				ef.line.geometry.dispose();
+				(ef.line.material as THREE.Material).dispose();
+				this.chainEffects.splice(i, 1);
+			}
+		}
+	}
+
+	private clearChainLightning(): void {
+		for (const ef of this.chainEffects) {
+			this.scene.remove(ef.line);
+			ef.line.geometry.dispose();
+			(ef.line.material as THREE.Material).dispose();
+		}
+		this.chainEffects = [];
 	}
 
 	// ─── 적 발사체 ───────────────────────────────────────────────────────────────
@@ -781,6 +1065,17 @@ export class GameEngine {
 				const ep = p.mesh.position;
 				if (this.stage.checkLineObstacle(prevPos.x, prevPos.y, prevPos.z, ep.x, ep.y, ep.z)) {
 					p.alive = false;
+				}
+			}
+			if (p.alive && this.defense) {
+				const cx = p.mesh.position.x - this.defense.corePos.x;
+				const cz = p.mesh.position.z - this.defense.corePos.z;
+				if (
+					cx * cx + cz * cz < (DEFENSE.coreRadius + 0.4) ** 2 &&
+					p.mesh.position.y < 7.5
+				) {
+					p.alive = false;
+					this.damageDefenseCore(p.damage);
 				}
 			}
 			if (p.alive) {
@@ -872,7 +1167,7 @@ export class GameEngine {
 			}
 			if (cache.tryCollect(pp)) {
 				this.isLevelUpPaused = true;
-				EventBus.emit('field-card-offer', { cards: getRandomCards(3, this.favoredCardIds) });
+				EventBus.emit('field-card-offer', { cards: getRandomCards(3, this.favoredCardIds, this.mode === 'defense') });
 				cache.dispose();
 				this.platformCardCaches.splice(i, 1);
 			}
@@ -895,7 +1190,7 @@ export class GameEngine {
 
 	private triggerLevelUp(): void {
 		this.isLevelUpPaused = true;
-		const cards = getRandomCards(3, this.favoredCardIds);
+		const cards = getRandomCards(3, this.favoredCardIds, this.mode === 'defense');
 		this.player.setLevel(this.levelSystem.level); // 캐릭터 진화
 		this.syncVisualThemeTextures();
 		EventBus.emit('level-up', { level: this.levelSystem.level, cards });
@@ -944,6 +1239,8 @@ export class GameEngine {
 					}
 				}
 
+				if (this.defense) this.defense.dropCoinsForKill(m);
+
 				if (m.config.isBoss) {
 					const bt = m.config.bossAnimalType;
 					if (bt) this.bossKillsByType[bt]++;
@@ -966,6 +1263,196 @@ export class GameEngine {
 				});
 			}
 		}
+	}
+
+	// ─── 코어 디펜스 ─────────────────────────────────────────────────────────────
+
+	private updateDefense(dt: number): void {
+		const defense = this.defense!;
+		const plan = defenseWavePlan(this.defenseWave);
+
+		if (this.defensePhase === 'prep') {
+			this.prepTimer -= dt;
+			if (this.prepTimer <= 0) {
+				this.defensePhase = 'wave';
+				this.spawnQueue = plan.enemyCount;
+				this.spawnTimer = 0;
+				this.bossPending = plan.hasBoss;
+				this.bossSpawnTimer = 6;
+				this.waveCoreHpAtStart = defense.coreHp;
+				EventBus.emit('defense-wave-start', {
+					wave: this.defenseWave,
+					spawnDirs: [...this.spawnDirs]
+				});
+				this.emitDefenseState();
+			}
+		} else {
+			// 단계 웨이브 스폰 — 동시 생존 상한(모바일 품질)에 닿으면 큐를 멈춘다
+			this.spawnTimer -= dt;
+			if (
+				this.spawnQueue > 0 &&
+				this.spawnTimer <= 0 &&
+				this.combat.aliveCount() < this.quality.maxAliveMonsters
+			) {
+				this.spawnTimer = DEFENSE.spawnIntervalSec;
+				this.spawnQueue--;
+				const flyingRatio = Math.min(
+					DEFENSE.flying.ratioBase + (this.defenseWave - 1) * DEFENSE.flying.ratioPerWave,
+					DEFENSE.flying.ratioMax
+				);
+				if (Math.random() < flyingRatio) {
+					// 비행 적 — 벽을 무시하고 하늘로 직행, 체력은 지상보다 낮다
+					const f = DEFENSE.flying;
+					this.spawnDefenseMonster(
+						this.applyLateGameDifficulty({
+							name: '스카이 드론',
+							hp: Math.round(f.baseHp * plan.hpScale),
+							attack: Math.round(f.baseAttack * plan.attackScale),
+							defense: 0,
+							speed: f.speed * plan.speedScale,
+							detectionRange: 999,
+							attackRange: 2.6,
+							bodyColor: 0x3a2a5e,
+							accentColor: 0xaa66ff,
+							scale: f.scale,
+							isFlying: true,
+							flyHeight: f.flyHeight
+						}),
+						false
+					);
+				} else {
+					const cfg = this.waveSystem.getDefenseSpawnConfig(
+						this.defenseWave,
+						plan.hpScale,
+						plan.attackScale,
+						plan.speedScale
+					);
+					this.spawnDefenseMonster(this.applyLateGameDifficulty(cfg), false);
+				}
+			}
+			if (this.bossPending) {
+				this.bossSpawnTimer -= dt;
+				if (this.bossSpawnTimer <= 0) {
+					this.bossPending = false;
+					this.spawnDefenseMonster(
+						this.applyLateGameDifficulty(this.waveSystem.getBossConfig()),
+						true
+					);
+					EventBus.emit('boss-incoming');
+				}
+			}
+			// 전멸 판정: 남은 스폰 큐 + 보스 대기 + 생존 적이 모두 0
+			if (
+				this.spawnQueue === 0 &&
+				!this.bossPending &&
+				this.combat.aliveCount() === 0 &&
+				!this.isGameOver
+			) {
+				const noDamage = defense.coreHp >= this.waveCoreHpAtStart;
+				const reward = plan.clearReward + (noDamage ? DEFENSE.noDamageBonus : 0);
+				defense.addCoins(reward);
+				EventBus.emit('defense-wave-clear', {
+					wave: this.defenseWave,
+					reward,
+					noDamageBonus: noDamage ? DEFENSE.noDamageBonus : 0
+				});
+				if (this.defenseWave >= DEFENSE.finalWave) {
+					this.emitDefenseState();
+					this.emitGameEnd(true);
+					return;
+				}
+				this.defenseWave++;
+				this.defensePhase = 'prep';
+				this.prepTimer = DEFENSE.prepSec;
+				this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(this.defenseWave).directionCount);
+				this.emitDefenseState();
+			}
+		}
+
+		// 구조물·코인·미리보기·회수 대상
+		defense.update(
+			dt,
+			this.monsters,
+			this.player.upgrades,
+			this.player.group.position,
+			this.player.facing.x,
+			this.player.facing.z,
+			this.groundYAt
+		);
+		defense.resolveWalls(this.monsters);
+		defense.resolveCoreOverlap(this.monsters);
+		const wallDestroyed = defense.updateWallAttacks(dt);
+		defense.setPreviewVisible(!this.isGameOver);
+		const reclaimChanged = defense.updateReclaimTarget(this.player.group.position, this.groundYAt);
+		const coinsChanged = defense.updateCoinDrops(
+			dt,
+			this.player.group.position,
+			this.player.upgrades.collectRange,
+			this.player.upgrades.magnetRange
+		);
+
+		// 코어 근접 공격 (근접 적·보스)
+		let coreDamaged = false;
+		for (const m of this.monsters) {
+			if (m.isDead() || m.defenseTarget !== 'core' || m.config.isRanged) continue;
+			const dx = m.group.position.x - defense.corePos.x;
+			const dz = m.group.position.z - defense.corePos.z;
+			const dist = Math.hypot(dx, dz);
+			const inRange = m.config.isBoss
+				? dist < DEFENSE.coreRadius + 4.5
+				: m.aiState === 'attack' && dist < DEFENSE.coreRadius + 3.4;
+			if (!inRange) continue;
+			const dps =
+				m.config.attack *
+				(m.config.isBoss ? DEFENSE.coreBossDpsPerAttack : DEFENSE.coreMeleeDpsPerAttack);
+			coreDamaged = true;
+			if (defense.damageCore(dps * dt)) {
+				this.emitDefenseState();
+				this.emitGameEnd(false, true);
+				return;
+			}
+		}
+
+		// HUD 상태 emit throttle (250ms) + 변화 시 즉시
+		this.defenseStateTimer += dt * 1000;
+		if (
+			this.defenseStateTimer >= 250 ||
+			reclaimChanged ||
+			coinsChanged ||
+			wallDestroyed
+		) {
+			this.defenseStateTimer = 0;
+			this.emitDefenseState();
+		}
+	}
+
+	private spawnDefenseMonster(config: MonsterConfig, isBoss: boolean): void {
+		const dir = this.spawnDirs[Math.floor(Math.random() * this.spawnDirs.length)] ?? 0;
+		const angle = dir + (Math.random() - 0.5) * 0.7;
+		const radius = DEFENSE.spawnRingRadius + (Math.random() - 0.5) * 10;
+		const b = this.stage.bounds;
+		const pos = new THREE.Vector3(
+			Math.max(b.minX + 4, Math.min(b.maxX - 4, Math.cos(angle) * radius)),
+			0,
+			Math.max(b.minZ + 4, Math.min(b.maxZ - 4, Math.sin(angle) * radius))
+		);
+		const m = new Monster(this.scene, pos, config);
+		// 보스는 코어, 일반 적은 대부분 코어·일부 헌터(플레이어 추적)
+		m.defenseTarget =
+			isBoss || Math.random() >= DEFENSE.hunterRatio ? 'core' : 'player';
+		this.monsters.push(m);
+	}
+
+	/** @returns 코어 파괴로 게임이 끝났으면 true */
+	private damageDefenseCore(amount: number): boolean {
+		if (!this.defense || this.isGameOver) return false;
+		if (this.defense.damageCore(amount)) {
+			this.emitDefenseState();
+			this.emitGameEnd(false, true);
+			return true;
+		}
+		this.emitDefenseState();
+		return false;
 	}
 
 	// ─── 웨이브 시스템 ───────────────────────────────────────────────────────────
@@ -1233,7 +1720,7 @@ export class GameEngine {
 		);
 	}
 
-	private emitGameEnd(victory: boolean): void {
+	private emitGameEnd(victory: boolean, coreDestroyed = false): void {
 		if (this.isGameOver) return;
 		this.isGameOver = true;
 		EventBus.emit('survival-time-update', { seconds: this.survivalTime });
@@ -1257,7 +1744,10 @@ export class GameEngine {
 			scoreBoss: score.partBoss,
 			scoreLevel: score.partLevel,
 			scoreTime: score.partTime,
-			mechBase: shop.mechBase
+			mechBase: shop.mechBase,
+			mode: this.mode,
+			defenseWave: this.mode === 'defense' ? this.defenseWave : undefined,
+			coreDestroyed
 		});
 	}
 
@@ -1462,6 +1952,15 @@ export class GameEngine {
 							amount: ae.damage,
 							type: 'take'
 						});
+					}
+					if (this.defense) {
+						const coreDist = Math.hypot(
+							this.defense.corePos.x - cx,
+							this.defense.corePos.z - cz
+						);
+						if (coreDist <= ae.maxR + DEFENSE.coreRadius) {
+							this.damageDefenseCore(ae.damage * DEFENSE.coreAoeDamageRatio);
+						}
 					}
 					this.spawnBossStrike(ae.kind, cx, ae.fillDisc.position.y, cz, ae.maxR);
 				}
@@ -1735,6 +2234,7 @@ export class GameEngine {
 	private resolveMonsterSeparation(a: Monster, b: Monster): void {
 		const MIN = 1.1;
 		if (a.isDead() || b.isDead()) return;
+		if (!!a.config.isFlying !== !!b.config.isFlying) return;
 		const dx = b.group.position.x - a.group.position.x;
 		const dz = b.group.position.z - a.group.position.z;
 		const d2 = dx * dx + dz * dz;
@@ -1804,6 +2304,11 @@ export class GameEngine {
 	private async restart(): Promise<void> {
 		await refreshShopSettingsForGame();
 		EventBus.off('boss-aoe-request', this.onBossAoeRequest);
+		if (this.defense) {
+			this.defense.dispose();
+			this.defense = null;
+		}
+		this.clearChainLightning();
 		for (const p of this.projectiles) p.dispose(this.scene);
 		for (const p of this.playerProjectiles) p.dispose(this.scene);
 		this.projectilePool.clear(this.scene);
@@ -1950,6 +2455,17 @@ export class GameEngine {
 		EventBus.off('player-hit', this.playerHitHandler);
 		EventBus.off('player-boundary-fall', this.boundaryFallShakeHandler);
 		EventBus.off('game-pause-set', this.pauseSetHandler);
+		EventBus.off('defense-build', this.defenseBuildHandler);
+		EventBus.off('defense-repair', this.defenseRepairHandler);
+		EventBus.off('defense-reclaim', this.defenseReclaimHandler);
+		EventBus.off('defense-upgrade', this.defenseUpgradeHandler);
+		EventBus.off('defense-evolve', this.defenseEvolveHandler);
+		EventBus.off('defense-preview-kind', this.defensePreviewKindHandler);
+		if (this.defense) {
+			this.defense.dispose();
+			this.defense = null;
+		}
+		this.clearChainLightning();
 		for (const fx of this.bossStrikeAnims) {
 			for (const m of fx.meshes) {
 				this.scene.remove(m);
