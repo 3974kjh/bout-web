@@ -63,6 +63,9 @@ export class DefenseSystem {
 	private nextStructureId = 1;
 	private lastCardRangeMult = 1;
 	private padMeshes: { ring: THREE.Mesh; mat: THREE.MeshBasicMaterial }[] = [];
+	/** 라운드 시작 직후 잠깐 보이는 스폰 방향 가이드 (바닥 띠) */
+	private spawnGuides: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }[] = [];
+	private spawnGuideT = 0;
 	private _origin = new THREE.Vector3();
 
 	constructor(scene: THREE.Scene, onTurretFire: TurretFireFn) {
@@ -188,9 +191,7 @@ export class DefenseSystem {
 	 * 스폰 방향별 예상 진입 경로 — 코어 거리장 기울기를 따라간다.
 	 * 완전히 봉쇄됐으면 blocked=true이고 경로는 최단 돌파 벽 앞까지만 그린다.
 	 */
-	private expectedPaths(
-		spawnDirs: readonly number[]
-	): { points: { x: number; z: number }[]; blocked: boolean }[] {
+	private expectedPaths(spawnDirs: readonly number[]): DefenseSnapshot['paths'] {
 		const field = this.ensureFields(this.corePos, true);
 		const n = this.gridN;
 		return spawnDirs.map((dir) => {
@@ -201,9 +202,59 @@ export class DefenseSystem {
 			let iz = this.cellOf(z);
 			let cur = this.fieldDistAt(field, x, z);
 			if (cur < 0) {
-				// 봉쇄: 코어 방향으로 직선만 표시 (돌파 지점 근사)
-				points.push({ x: x * 0.45, z: z * 0.45 });
-				return { points, blocked: true };
+				// 완전 봉쇄: 실제 적과 같은 기준(스폰→벽 + 벽→코어 최소)으로
+				// 돌파 대상 벽을 골라 그 벽까지 선을 잇는다.
+				let bestWall: DefenseWall | null = null;
+				let bestScore = Infinity;
+				let bcx = 0;
+				let bcz = 0;
+				for (const w of this.walls) {
+					const r = w.segmentDistSq(x, z);
+					const toWall = Math.sqrt(r.distSq);
+					let wallToCore = Infinity;
+					for (let t = 0; t <= 4; t++) {
+						const sx = w.ax + ((w.bx - w.ax) * t) / 4;
+						const sz = w.az + ((w.bz - w.az) * t) / 4;
+						for (const [ox, oz] of [
+							[0, 0],
+							[DEFENSE.pathGrid.cellSize, 0],
+							[-DEFENSE.pathGrid.cellSize, 0],
+							[0, DEFENSE.pathGrid.cellSize],
+							[0, -DEFENSE.pathGrid.cellSize]
+						]) {
+							const d = this.fieldDistAt(field, sx + ox, sz + oz);
+							if (d >= 0) {
+								wallToCore = Math.min(wallToCore, d * DEFENSE.pathGrid.cellSize);
+							}
+						}
+					}
+					if (!Number.isFinite(wallToCore)) {
+						wallToCore =
+							Math.hypot(w.position.x, w.position.z) + DEFENSE.pathGrid.halfExtent;
+					}
+					const score = toWall + wallToCore;
+					if (score < bestScore) {
+						bestScore = score;
+						bestWall = w;
+						bcx = r.cx;
+						bcz = r.cz;
+					}
+				}
+				if (bestWall) {
+					points.push({ x: bcx, z: bcz });
+					return {
+						points,
+						blocked: true,
+						breakthrough: {
+							ax: bestWall.ax,
+							az: bestWall.az,
+							bx: bestWall.bx,
+							bz: bestWall.bz
+						}
+					};
+				}
+				points.push({ x: 0, z: 0 });
+				return { points, blocked: true, breakthrough: null };
 			}
 			let guard = 0;
 			while (cur > 0 && guard++ < 4000) {
@@ -237,7 +288,7 @@ export class DefenseSystem {
 				}
 			}
 			points.push({ x: 0, z: 0 });
-			return { points, blocked: false };
+			return { points, blocked: false, breakthrough: null };
 		});
 	}
 
@@ -758,6 +809,44 @@ export class DefenseSystem {
 		}
 	}
 
+	/** 라운드 시작 직후 스폰 지점→코어 방향을 바닥 띠로 잠깐 표시한다 */
+	showSpawnGuides(spawnDirs: readonly number[]): void {
+		this.clearSpawnGuides();
+		const len = 26;
+		for (const dir of spawnDirs) {
+			const sx = Math.cos(dir) * DEFENSE.spawnRingRadius;
+			const sz = Math.sin(dir) * DEFENSE.spawnRingRadius;
+			const mat = new THREE.MeshBasicMaterial({
+				color: 0xff4444,
+				transparent: true,
+				opacity: 0.55,
+				side: THREE.DoubleSide,
+				depthWrite: false
+			});
+			const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.2, len), mat);
+			mesh.rotation.x = -Math.PI / 2;
+			// 띠의 긴 축이 스폰 지점에서 코어를 향하게
+			mesh.rotation.z = Math.atan2(-sz, -sx) + Math.PI / 2;
+			const mx = sx - Math.cos(dir) * (len / 2);
+			const mz = sz - Math.sin(dir) * (len / 2);
+			mesh.position.set(mx, 0.12, mz);
+			mesh.renderOrder = 4;
+			this.scene.add(mesh);
+			this.spawnGuides.push({ mesh, mat });
+		}
+		this.spawnGuideT = 3.2;
+	}
+
+	private clearSpawnGuides(): void {
+		for (const g of this.spawnGuides) {
+			this.scene.remove(g.mesh);
+			g.mesh.geometry.dispose();
+			g.mat.dispose();
+		}
+		this.spawnGuides = [];
+		this.spawnGuideT = 0;
+	}
+
 	/**
 	 * 코어 연출 + 타워 사격. 대기 상태에서는 monsters가 비어 있어
 	 * 타워는 조준만 멈춘 채 대기한다.
@@ -765,6 +854,12 @@ export class DefenseSystem {
 	update(dt: number, monsters: Monster[], upgrades: PlayerUpgrades): void {
 		this.lastCardRangeMult = upgrades.turretRangeMult;
 		this.core.update(dt, this.coreHp / DEFENSE.coreMaxHp);
+		if (this.spawnGuideT > 0) {
+			this.spawnGuideT -= dt;
+			const opacity = Math.max(0, Math.min(1, this.spawnGuideT / 1.2)) * 0.55;
+			for (const g of this.spawnGuides) g.mat.opacity = opacity;
+			if (this.spawnGuideT <= 0) this.clearSpawnGuides();
+		}
 
 		for (const t of this.turrets) {
 			const cfg = DEFENSE.turrets[t.kind];
@@ -809,6 +904,7 @@ export class DefenseSystem {
 	}
 
 	dispose(): void {
+		this.clearSpawnGuides();
 		this.core.dispose(this.scene);
 		for (const t of this.turrets) t.dispose(this.scene);
 		for (const w of this.walls) w.dispose(this.scene);

@@ -311,6 +311,7 @@ export class GameEngine {
 		this.bossPending = plan.hasBoss;
 		this.bossSpawnTimer = 6;
 		this.waveCoreHpAtStart = this.defense.coreHp;
+		this.defense.showSpawnGuides(this.spawnDirs);
 		EventBus.emit('defense-wave-start', {
 			wave: this.defenseWave,
 			spawnDirs: [...this.spawnDirs]

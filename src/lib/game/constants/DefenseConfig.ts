@@ -463,7 +463,12 @@ export interface DefenseSnapshot {
 	turrets: DefenseTurretDesc[];
 	walls: DefenseWallDesc[];
 	pads: { x: number; z: number; occupied: boolean }[];
-	paths: { points: { x: number; z: number }[]; blocked: boolean }[];
+	paths: {
+		points: { x: number; z: number }[];
+		blocked: boolean;
+		/** 완전 봉쇄 시 적이 부술 벽 세그먼트 (강조 표시용) */
+		breakthrough: { ax: number; az: number; bx: number; bz: number } | null;
+	}[];
 }
 
 /** GameEngine이 'defense-state' 이벤트로 보내는 전체 상태 */

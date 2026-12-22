@@ -2241,6 +2241,8 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+		/* .hud 가 pointer-events:none 이라 명시하지 않으면 버튼 클릭이 통과한다 */
+		pointer-events: auto;
 	}
 	.defense-mode-btn,
 	.defense-start-btn {

@@ -392,6 +392,11 @@
 		"overtime": "Pressure rising!",
 		"hintMap": "Pick an item on the right, then tap the map to build instantly. Drag to chain walls. Tap a structure to upgrade/reclaim, tap the core to repair.",
 		"fbWaitingOnly": "You can only build/change while waiting for the round",
-		"fbNoTarget": "No structure selected"
+		"fbNoTarget": "No structure selected",
+		"fbPickTool": "Pick a build item on the right first",
+		"pathGround": "Ground enemy path",
+		"pathFlying": "Flying path (ignores walls)",
+		"pathBlocked": "Sealed — they will break the red wall",
+		"undoBuild": "Undo Last Build"
 	}
 }
