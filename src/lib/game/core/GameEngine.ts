@@ -20,6 +20,9 @@ import {
 	DEFENSE,
 	defenseWavePlan,
 	type DefenseBuildKind,
+	type DefensePhase,
+	type DefenseViewMode,
+	type DefenseWallOrientation,
 	type GameMode
 } from '../constants/DefenseConfig';
 import { calculateStats } from '../systems/PartsSystem';
@@ -81,9 +84,15 @@ export class GameEngine {
 	// ── 코어 디펜스 모드 상태 (서바이벌에서는 defense=null) ──
 	private readonly mode: GameMode;
 	private defense: DefenseSystem | null = null;
-	private defensePhase: 'prep' | 'wave' = 'prep';
+	/** waiting: 라운드 대기(시간 제한 없음, 시작 버튼으로만 진행) / wave: 라운드 진행 */
+	private defensePhase: DefensePhase = 'waiting';
+	/** 대기 상태 보기: map=2D 설치, enter=3D 진입. 라운드 중에는 3D 전투 고정 */
+	private defenseView: DefenseViewMode = 'map';
 	private defenseWave = 1;
-	private prepTimer = 0;
+	/** 전체 플레이 경과 시간(초) — 대기+라운드 포함, 일시정지/카드 선택 제외. 15분 목표 표시용 */
+	private defenseElapsedSec = 0;
+	/** 현재 라운드 진행 시간(초) — overtime 압박 판정용 */
+	private defenseRoundSec = 0;
 	private spawnQueue = 0;
 	private spawnTimer = 0;
 	private bossPending = false;
@@ -234,44 +243,79 @@ export class GameEngine {
 	private pauseSetHandler = (...args: unknown[]): void => {
 		this.isEscapePaused = !!(args[0] as { paused: boolean }).paused;
 	};
-	private defenseBuildHandler = (...args: unknown[]): void => {
-		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
-		const kind = (args[0] as { kind: DefenseBuildKind }).kind;
-		this.defense.tryBuild(
-			kind,
-			this.player.group.position,
-			this.player.facing.x,
-			this.player.facing.z,
-			this.groundYAt,
-			this.defensePhase
-		);
+	/** 설치/회수/강화/수리는 대기 상태 2D 맵에서만. 라운드 중에는 전부 금지 */
+	private defenseWaitingGuard(): boolean {
+		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) {
+			return false;
+		}
+		if (this.defensePhase !== 'waiting') {
+			EventBus.emit('defense-feedback', { kind: 'waiting-only' });
+			return false;
+		}
+		return true;
+	}
+	private defenseBuildAtHandler = (...args: unknown[]): void => {
+		if (!this.defenseWaitingGuard()) return;
+		const d = args[0] as {
+			kind: DefenseBuildKind;
+			x: number;
+			z: number;
+			orientation: DefenseWallOrientation;
+		};
+		this.defense!.tryBuildAt(d.kind, d.x, d.z, d.orientation, this.groundYAt);
 		this.emitDefenseState();
 	};
 	private defenseRepairHandler = (): void => {
-		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
-		this.defense.tryRepair(this.player.group.position);
+		if (!this.defenseWaitingGuard()) return;
+		this.defense!.tryRepair();
 		this.emitDefenseState();
 	};
-	private defenseReclaimHandler = (): void => {
-		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
-		this.defense.tryReclaim(this.defensePhase);
+	private defenseReclaimHandler = (...args: unknown[]): void => {
+		if (!this.defenseWaitingGuard()) return;
+		this.defense!.tryReclaimById((args[0] as { id: number }).id);
 		this.emitDefenseState();
 	};
-	private defenseUpgradeHandler = (): void => {
-		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
-		this.defense.tryUpgrade(this.defensePhase);
+	private defenseUpgradeHandler = (...args: unknown[]): void => {
+		if (!this.defenseWaitingGuard()) return;
+		this.defense!.tryUpgradeById((args[0] as { id: number }).id);
 		this.emitDefenseState();
 	};
 	private defenseEvolveHandler = (...args: unknown[]): void => {
-		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) return;
-		const mode = (args[0] as { mode: 'ground' | 'air' }).mode;
-		this.defense.tryEvolve(mode);
+		if (!this.defenseWaitingGuard()) return;
+		const d = args[0] as { id: number; mode: 'ground' | 'air' };
+		this.defense!.tryEvolveById(d.id, d.mode);
 		this.emitDefenseState();
 	};
-	private defensePreviewKindHandler = (...args: unknown[]): void => {
-		if (!this.defense) return;
-		const kind = (args[0] as { kind: DefenseBuildKind | null }).kind;
-		this.defense.setPreviewKind(kind);
+	private defenseViewModeHandler = (...args: unknown[]): void => {
+		if (!this.defense || this.isGameOver || this.defensePhase !== 'waiting') return;
+		this.defenseView = (args[0] as { view: DefenseViewMode }).view;
+		this.emitDefenseState();
+	};
+	/** 라운드 시작 — 버튼을 눌러야만 진행된다 (연타/자동 진행 방지) */
+	private defenseStartRoundHandler = (): void => {
+		if (
+			!this.defense ||
+			this.isGameOver ||
+			this.isEscapePaused ||
+			this.isLevelUpPaused ||
+			this.defensePhase !== 'waiting'
+		) {
+			return;
+		}
+		const plan = defenseWavePlan(this.defenseWave);
+		this.defensePhase = 'wave';
+		this.defenseView = 'enter';
+		this.defenseRoundSec = 0;
+		this.spawnQueue = plan.enemyCount;
+		this.spawnTimer = 0;
+		this.bossPending = plan.hasBoss;
+		this.bossSpawnTimer = 6;
+		this.waveCoreHpAtStart = this.defense.coreHp;
+		EventBus.emit('defense-wave-start', {
+			wave: this.defenseWave,
+			spawnDirs: [...this.spawnDirs]
+		});
+		this.emitDefenseState();
 	};
 	private groundYAt = (x: number, z: number): number =>
 		this.stage.getGroundHeight(x, z, this.player.group.position.y + 2);
@@ -320,12 +364,13 @@ export class GameEngine {
 		EventBus.on('player-hit', this.playerHitHandler);
 		EventBus.on('player-boundary-fall', this.boundaryFallShakeHandler);
 		EventBus.on('game-pause-set', this.pauseSetHandler);
-		EventBus.on('defense-build', this.defenseBuildHandler);
+		EventBus.on('defense-build-at', this.defenseBuildAtHandler);
 		EventBus.on('defense-repair', this.defenseRepairHandler);
 		EventBus.on('defense-reclaim', this.defenseReclaimHandler);
 		EventBus.on('defense-upgrade', this.defenseUpgradeHandler);
 		EventBus.on('defense-evolve', this.defenseEvolveHandler);
-		EventBus.on('defense-preview-kind', this.defensePreviewKindHandler);
+		EventBus.on('defense-view-mode', this.defenseViewModeHandler);
+		EventBus.on('defense-start-round', this.defenseStartRoundHandler);
 		if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('perf') === '1') {
 			this.perfSampling = true;
 		}
@@ -435,9 +480,11 @@ export class GameEngine {
 					this.playerProjectiles.push(proj);
 				}
 			);
-			this.defensePhase = 'prep';
+			this.defensePhase = 'waiting';
+			this.defenseView = 'map';
 			this.defenseWave = 1;
-			this.prepTimer = DEFENSE.firstPrepSec;
+			this.defenseElapsedSec = 0;
+			this.defenseRoundSec = 0;
 			this.spawnQueue = 0;
 			this.bossPending = false;
 			this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(1).directionCount);
@@ -447,7 +494,7 @@ export class GameEngine {
 			this.defense = null;
 		}
 
-		// 초기 웨이브 몬스터 (디펜스는 준비 단계 후 웨이브로 진입)
+		// 초기 웨이브 몬스터 (디펜스는 대기 상태 → 라운드 시작 버튼으로 진입)
 		const initialConfigs: MonsterConfig[] = this.mode === 'defense' ? [] : [
 			{ name: '베타 머신', hp: 35, attack: 10, defense: 3, speed: 3.8, detectionRange: 22, attackRange: 2.5, bodyColor: 0xcc6611, accentColor: 0xeeaa44, scale: 1.15 },
 			{ name: '베타 머신', hp: 35, attack: 10, defense: 3, speed: 3.8, detectionRange: 22, attackRange: 2.5, bodyColor: 0xcc6611, accentColor: 0xeeaa44, scale: 1.15 },
@@ -481,20 +528,26 @@ export class GameEngine {
 
 	private emitDefenseState(): void {
 		if (!this.defense) return;
+		const plan = defenseWavePlan(this.defenseWave);
 		EventBus.emit('defense-state', {
-			...this.defense.snapshot(this.defensePhase),
+			...this.defense.snapshot(this.defensePhase === 'waiting' ? this.spawnDirs : null),
 			wave: this.defenseWave,
 			finalWave: DEFENSE.finalWave,
 			phase: this.defensePhase,
-			prepRemaining: this.defensePhase === 'prep' ? Math.ceil(this.prepTimer) : 0,
+			view: this.defenseView,
+			elapsedSec: Math.floor(this.defenseElapsedSec),
+			targetRunSec: DEFENSE.targetRunSec,
+			overtime:
+				this.defensePhase === 'wave' && this.defenseRoundSec >= DEFENSE.overtimeStartSec,
 			remaining:
 				this.defensePhase === 'wave'
 					? this.spawnQueue + (this.bossPending ? 1 : 0) + this.combat.aliveCount()
 					: 0,
 			spawnDirs: [...this.spawnDirs],
-			enemyCount: defenseWavePlan(this.defenseWave).enemyCount,
-			flyingCount: defenseWavePlan(this.defenseWave).flyingCount,
-			hasBoss: defenseWavePlan(this.defenseWave).hasBoss
+			enemyCount: plan.enemyCount,
+			flyingCount: plan.flyingCount,
+			hasBoss: plan.hasBoss,
+			player: { x: this.player.group.position.x, z: this.player.group.position.z }
 		});
 	}
 
@@ -516,15 +569,21 @@ export class GameEngine {
 
 			if (!this.isGameOver && !this.isLevelUpPaused && !this.isEscapePaused) {
 				this.simFrame++;
+				// 디펜스 대기 상태: 2D 설치 모드에서는 메카/전투를 멈추고,
+				// 맵 진입 모드에서는 적 없이 돌아다니기만 한다. 라운드 시작 전 자동 진행 없음.
+				const defenseWaiting = !!this.defense && this.defensePhase === 'waiting';
+				const defenseMapView = defenseWaiting && this.defenseView === 'map';
 				this.input.update(get(inputSettings));
-				this.player.update(dt, this.input, this.stage);
+				if (!defenseMapView) this.player.update(dt, this.input, this.stage);
 
-				// 생존 시간 적산 + HUD emit (500ms 주기)
-				this.survivalTime += dt;
-				this.survivalEmitTimer += dt * 1000;
-				if (this.survivalEmitTimer >= this.quality.survivalEmitIntervalMs) {
-					this.survivalEmitTimer -= this.quality.survivalEmitIntervalMs;
-					EventBus.emit('survival-time-update', { seconds: this.survivalTime });
+				// 생존 시간 적산 + HUD emit (500ms 주기) — 디펜스 대기 시간은 제외
+				if (!defenseWaiting) {
+					this.survivalTime += dt;
+					this.survivalEmitTimer += dt * 1000;
+					if (this.survivalEmitTimer >= this.quality.survivalEmitIntervalMs) {
+						this.survivalEmitTimer -= this.quality.survivalEmitIntervalMs;
+						EventBus.emit('survival-time-update', { seconds: this.survivalTime });
+					}
 				}
 
 				let mi = 0;
@@ -553,14 +612,19 @@ export class GameEngine {
 					}
 				}
 
-				this.combat.update();
+				if (!defenseWaiting) this.combat.update();
 				if (this.defense) this.updateDefense(dt);
-				this.updateAutoFire(dt);
-				this.updatePlayerProjectiles(dt);
-				this.updateEnemyProjectiles(dt);
-				this.updateExpShards(dt);
-				this.updatePlatformLoot(dt);
-				this.handleDeaths();
+				if (!defenseWaiting) {
+					this.updateAutoFire(dt);
+					this.updatePlayerProjectiles(dt);
+					this.updateEnemyProjectiles(dt);
+				}
+				// 경험치 조각은 맵 진입 모드에서 돌아다니며 주울 수 있다
+				if (!defenseMapView) this.updateExpShards(dt);
+				if (!defenseWaiting) {
+					this.updatePlatformLoot(dt);
+					this.handleDeaths();
+				}
 				if (!this.defense) this.updateWaveSystem(dt);
 				this.updateKillEffects(dt);
 				this.updateMissileHitEffects(dt);
@@ -568,7 +632,7 @@ export class GameEngine {
 				this.updateKillStreak(dt);
 				this.updateAoeEffects(dt);
 				this.updateBossStrikeAnims(dt);
-				this.separateMonsters();
+				if (!defenseWaiting) this.separateMonsters();
 				this.checkEnd();
 			} else if (!this.isGameOver && this.isLevelUpPaused) {
 				// 레벨업 중: 입력 처리만 (플레이어/몬스터 멈춤)
@@ -623,7 +687,10 @@ export class GameEngine {
 				}
 			}
 			this.damageNumbers.update(dt);
-			this.updateMinimap(dt);
+			// 2D 설치 모드에서는 전체 맵이 보이므로 미니맵 갱신 생략
+			if (!(this.defense && this.defensePhase === 'waiting' && this.defenseView === 'map')) {
+				this.updateMinimap(dt);
+			}
 		} finally {
 			/* 첫 프레임에서 위 로직이 throw 해도 부트 UI는 해제 */
 			this.scheduleFirstFrameRenderedNotify();
@@ -1270,120 +1337,134 @@ export class GameEngine {
 	private updateDefense(dt: number): void {
 		const defense = this.defense!;
 		const plan = defenseWavePlan(this.defenseWave);
+		// 전체 경과 시간: 대기+라운드 포함 (일시정지/카드 선택 중에는 이 함수가 안 돈다)
+		this.defenseElapsedSec += dt;
 
-		if (this.defensePhase === 'prep') {
-			this.prepTimer -= dt;
-			if (this.prepTimer <= 0) {
-				this.defensePhase = 'wave';
-				this.spawnQueue = plan.enemyCount;
-				this.spawnTimer = 0;
-				this.bossPending = plan.hasBoss;
-				this.bossSpawnTimer = 6;
-				this.waveCoreHpAtStart = defense.coreHp;
-				EventBus.emit('defense-wave-start', {
-					wave: this.defenseWave,
-					spawnDirs: [...this.spawnDirs]
-				});
-				this.emitDefenseState();
-			}
-		} else {
-			// 단계 웨이브 스폰 — 동시 생존 상한(모바일 품질)에 닿으면 큐를 멈춘다
-			this.spawnTimer -= dt;
-			if (
-				this.spawnQueue > 0 &&
-				this.spawnTimer <= 0 &&
-				this.combat.aliveCount() < this.quality.maxAliveMonsters
-			) {
-				this.spawnTimer = DEFENSE.spawnIntervalSec;
-				this.spawnQueue--;
-				const flyingRatio = Math.min(
-					DEFENSE.flying.ratioBase + (this.defenseWave - 1) * DEFENSE.flying.ratioPerWave,
-					DEFENSE.flying.ratioMax
+		if (this.defensePhase === 'waiting') {
+			// 라운드 시작 버튼을 누르기 전에는 아무것도 진행되지 않는다.
+			// 코어 연출만 돌리고, 맵 진입 모드에서는 남은 코인을 주울 수 있다.
+			defense.update(dt, [], this.player.upgrades);
+			let coinsChanged = false;
+			if (this.defenseView === 'enter') {
+				coinsChanged = defense.updateCoinDrops(
+					dt,
+					this.player.group.position,
+					this.player.upgrades.collectRange,
+					this.player.upgrades.magnetRange
 				);
-				if (Math.random() < flyingRatio) {
-					// 비행 적 — 벽을 무시하고 하늘로 직행, 체력은 지상보다 낮다
-					const f = DEFENSE.flying;
-					this.spawnDefenseMonster(
-						this.applyLateGameDifficulty({
-							name: '스카이 드론',
-							hp: Math.round(f.baseHp * plan.hpScale),
-							attack: Math.round(f.baseAttack * plan.attackScale),
-							defense: 0,
-							speed: f.speed * plan.speedScale,
-							detectionRange: 999,
-							attackRange: 2.6,
-							bodyColor: 0x3a2a5e,
-							accentColor: 0xaa66ff,
-							scale: f.scale,
-							isFlying: true,
-							flyHeight: f.flyHeight
-						}),
-						false
-					);
-				} else {
-					const cfg = this.waveSystem.getDefenseSpawnConfig(
-						this.defenseWave,
-						plan.hpScale,
-						plan.attackScale,
-						plan.speedScale
-					);
-					this.spawnDefenseMonster(this.applyLateGameDifficulty(cfg), false);
-				}
 			}
-			if (this.bossPending) {
-				this.bossSpawnTimer -= dt;
-				if (this.bossSpawnTimer <= 0) {
-					this.bossPending = false;
-					this.spawnDefenseMonster(
-						this.applyLateGameDifficulty(this.waveSystem.getBossConfig()),
-						true
-					);
-					EventBus.emit('boss-incoming');
-				}
-			}
-			// 전멸 판정: 남은 스폰 큐 + 보스 대기 + 생존 적이 모두 0
-			if (
-				this.spawnQueue === 0 &&
-				!this.bossPending &&
-				this.combat.aliveCount() === 0 &&
-				!this.isGameOver
-			) {
-				const noDamage = defense.coreHp >= this.waveCoreHpAtStart;
-				const reward = plan.clearReward + (noDamage ? DEFENSE.noDamageBonus : 0);
-				defense.addCoins(reward);
-				EventBus.emit('defense-wave-clear', {
-					wave: this.defenseWave,
-					reward,
-					noDamageBonus: noDamage ? DEFENSE.noDamageBonus : 0
-				});
-				if (this.defenseWave >= DEFENSE.finalWave) {
-					this.emitDefenseState();
-					this.emitGameEnd(true);
-					return;
-				}
-				this.defenseWave++;
-				this.defensePhase = 'prep';
-				this.prepTimer = DEFENSE.prepSec;
-				this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(this.defenseWave).directionCount);
+			this.defenseStateTimer += dt * 1000;
+			if (this.defenseStateTimer >= 250 || coinsChanged) {
+				this.defenseStateTimer = 0;
 				this.emitDefenseState();
 			}
+			return;
 		}
 
-		// 구조물·코인·미리보기·회수 대상
-		defense.update(
-			dt,
-			this.monsters,
-			this.player.upgrades,
-			this.player.group.position,
-			this.player.facing.x,
-			this.player.facing.z,
-			this.groundYAt
+		this.defenseRoundSec += dt;
+		// 라운드가 길어지면 압박 증가: 스폰 간격 단축 + 신규 적 강화
+		const overtimeSec = Math.max(0, this.defenseRoundSec - DEFENSE.overtimeStartSec);
+		const overtimeBonus = Math.min(
+			DEFENSE.overtimeMaxBonus,
+			Math.floor(overtimeSec / 10) * DEFENSE.overtimeBonusPer10Sec
 		);
+		const spawnInterval =
+			DEFENSE.spawnIntervalSec *
+			(overtimeSec > 0 ? DEFENSE.overtimeSpawnIntervalMult : 1);
+
+		// 단계 라운드 스폰 — 동시 생존 상한(모바일 품질)에 닿으면 큐를 멈춘다
+		this.spawnTimer -= dt;
+		if (
+			this.spawnQueue > 0 &&
+			this.spawnTimer <= 0 &&
+			this.combat.aliveCount() < this.quality.maxAliveMonsters
+		) {
+			this.spawnTimer = spawnInterval;
+			this.spawnQueue--;
+			const flyingRatio = Math.min(
+				DEFENSE.flying.ratioBase + (this.defenseWave - 1) * DEFENSE.flying.ratioPerWave,
+				DEFENSE.flying.ratioMax
+			);
+			if (Math.random() < flyingRatio) {
+				// 비행 적 — 벽을 무시하고 하늘로 직행, 체력은 지상보다 낮다
+				const f = DEFENSE.flying;
+				this.spawnDefenseMonster(
+					this.applyLateGameDifficulty({
+						name: '스카이 드론',
+						hp: Math.round(f.baseHp * plan.hpScale * (1 + overtimeBonus)),
+						attack: Math.round(f.baseAttack * plan.attackScale * (1 + overtimeBonus)),
+						defense: 0,
+						speed: f.speed * plan.speedScale,
+						detectionRange: 999,
+						attackRange: 2.6,
+						bodyColor: 0x3a2a5e,
+						accentColor: 0xaa66ff,
+						scale: f.scale,
+						isFlying: true,
+						flyHeight: f.flyHeight
+					}),
+					false
+				);
+			} else {
+				const cfg = this.waveSystem.getDefenseSpawnConfig(
+					this.defenseWave,
+					plan.hpScale * (1 + overtimeBonus),
+					plan.attackScale * (1 + overtimeBonus),
+					plan.speedScale
+				);
+				this.spawnDefenseMonster(this.applyLateGameDifficulty(cfg), false);
+			}
+		}
+		if (this.bossPending) {
+			this.bossSpawnTimer -= dt;
+			if (this.bossSpawnTimer <= 0) {
+				this.bossPending = false;
+				this.spawnDefenseMonster(
+					this.applyLateGameDifficulty(this.waveSystem.getBossConfig()),
+					true
+				);
+				EventBus.emit('boss-incoming');
+			}
+		}
+		// 전멸 판정: 남은 스폰 큐 + 보스 대기 + 생존 적이 모두 0
+		if (
+			this.spawnQueue === 0 &&
+			!this.bossPending &&
+			this.combat.aliveCount() === 0 &&
+			!this.isGameOver
+		) {
+			const noDamage = defense.coreHp >= this.waveCoreHpAtStart;
+			const reward = plan.clearReward + (noDamage ? DEFENSE.noDamageBonus : 0);
+			defense.addCoins(reward);
+			EventBus.emit('defense-wave-clear', {
+				wave: this.defenseWave,
+				reward,
+				noDamageBonus: noDamage ? DEFENSE.noDamageBonus : 0
+			});
+			if (this.defenseWave >= DEFENSE.finalWave) {
+				this.emitDefenseState();
+				this.emitGameEnd(true);
+				return;
+			}
+			// 보상 지급 후 대기 상태로 — 2D 설치 모드를 보여주고 다음 라운드는 버튼으로만 시작
+			this.defenseWave++;
+			this.defensePhase = 'waiting';
+			this.defenseView = 'map';
+			this.defenseRoundSec = 0;
+			this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(this.defenseWave).directionCount);
+			for (const p of this.projectiles) p.dispose(this.scene);
+			for (const p of this.playerProjectiles) p.dispose(this.scene);
+			this.projectiles = [];
+			this.playerProjectiles = [];
+			this.emitDefenseState();
+			return;
+		}
+
+		// 구조물·코인
+		defense.update(dt, this.monsters, this.player.upgrades);
 		defense.resolveWalls(this.monsters);
 		defense.resolveCoreOverlap(this.monsters);
 		const wallDestroyed = defense.updateWallAttacks(dt);
-		defense.setPreviewVisible(!this.isGameOver);
-		const reclaimChanged = defense.updateReclaimTarget(this.player.group.position, this.groundYAt);
 		const coinsChanged = defense.updateCoinDrops(
 			dt,
 			this.player.group.position,
@@ -1412,15 +1493,11 @@ export class GameEngine {
 				return;
 			}
 		}
+		void coreDamaged;
 
 		// HUD 상태 emit throttle (250ms) + 변화 시 즉시
 		this.defenseStateTimer += dt * 1000;
-		if (
-			this.defenseStateTimer >= 250 ||
-			reclaimChanged ||
-			coinsChanged ||
-			wallDestroyed
-		) {
+		if (this.defenseStateTimer >= 250 || coinsChanged || wallDestroyed) {
 			this.defenseStateTimer = 0;
 			this.emitDefenseState();
 		}
@@ -1756,7 +1833,8 @@ export class GameEngine {
 			this.emitGameEnd(false);
 			return;
 		}
-		if (this.survivalTime >= VICTORY_SURVIVAL_SECONDS) {
+		// 디펜스 승리는 최종 라운드 클리어로만 판정 (15분은 목표 시간일 뿐 강제 종료 아님)
+		if (this.mode === 'survival' && this.survivalTime >= VICTORY_SURVIVAL_SECONDS) {
 			this.emitGameEnd(true);
 		}
 	}
@@ -2455,12 +2533,13 @@ export class GameEngine {
 		EventBus.off('player-hit', this.playerHitHandler);
 		EventBus.off('player-boundary-fall', this.boundaryFallShakeHandler);
 		EventBus.off('game-pause-set', this.pauseSetHandler);
-		EventBus.off('defense-build', this.defenseBuildHandler);
+		EventBus.off('defense-build-at', this.defenseBuildAtHandler);
 		EventBus.off('defense-repair', this.defenseRepairHandler);
 		EventBus.off('defense-reclaim', this.defenseReclaimHandler);
 		EventBus.off('defense-upgrade', this.defenseUpgradeHandler);
 		EventBus.off('defense-evolve', this.defenseEvolveHandler);
-		EventBus.off('defense-preview-kind', this.defensePreviewKindHandler);
+		EventBus.off('defense-view-mode', this.defenseViewModeHandler);
+		EventBus.off('defense-start-round', this.defenseStartRoundHandler);
 		if (this.defense) {
 			this.defense.dispose();
 			this.defense = null;

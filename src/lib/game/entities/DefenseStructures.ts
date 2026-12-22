@@ -1,8 +1,13 @@
 import * as THREE from 'three';
-import { DEFENSE, type DefenseBuildKind } from '../constants/DefenseConfig';
+import {
+	DEFENSE,
+	defenseWallSegment,
+	type DefenseBuildKind,
+	type DefenseWallOrientation
+} from '../constants/DefenseConfig';
 
 /**
- * 코어/포탑/벽/건설 미리보기 메시.
+ * 코어/포탑/벽 메시.
  * 지오메트리·머티리얼은 모듈 공유(모바일 드로우/할당 절감)하고,
  * 체력 색 변화가 필요한 벽만 머티리얼을 복제한다.
  */
@@ -19,8 +24,7 @@ const GEO = {
 	antiairPillar: new THREE.CylinderGeometry(0.42, 0.62, 1.7, 8),
 	wall: new THREE.BoxGeometry(DEFENSE.wall.length, DEFENSE.wall.height, DEFENSE.wall.thickness),
 	wallTop: new THREE.BoxGeometry(DEFENSE.wall.length, 0.22, DEFENSE.wall.thickness + 0.24),
-	previewTurret: new THREE.RingGeometry(0.95, 1.2, 28),
-	previewWall: new THREE.BoxGeometry(DEFENSE.wall.length, 0.18, DEFENSE.wall.thickness + 0.3)
+	previewTurret: new THREE.RingGeometry(0.95, 1.2, 28)
 };
 
 const MAT = {
@@ -117,6 +121,8 @@ export class ReactorCore {
 export type TurretKind = 'ground' | 'antiair' | 'hybrid';
 
 export class DefenseTurret {
+	/** DefenseSystem이 부여하는 선택용 id */
+	id = 0;
 	readonly group = new THREE.Group();
 	kind: TurretKind;
 	level = 1;
@@ -273,6 +279,8 @@ const WALL_LEVEL_COLORS = [new THREE.Color(0x5b7a99), new THREE.Color(0x4a6fa5),
 const WALL_DAMAGED_COLOR = new THREE.Color(0x8a2f23);
 
 export class DefenseWall {
+	/** DefenseSystem이 부여하는 선택용 id */
+	id = 0;
 	readonly group = new THREE.Group();
 	level = 1;
 	hp: number = DEFENSE.wall.levels[0].maxHp;
@@ -289,27 +297,20 @@ export class DefenseWall {
 	private bodyMat: THREE.MeshStandardMaterial;
 
 	/**
-	 * @param facingX/Z 메카가 바라보는 방향 — 벽 긴 축은 여기에 수직이다.
+	 * @param orientation 벽 긴 축 방향 (2D 맵 설치에서 선택)
 	 */
 	constructor(
 		scene: THREE.Scene,
 		x: number,
 		y: number,
 		z: number,
-		facingX: number,
-		facingZ: number
+		orientation: DefenseWallOrientation
 	) {
-		const len = Math.hypot(facingX, facingZ) || 1;
-		const fx = facingX / len;
-		const fz = facingZ / len;
-		// 긴 축 방향 (facing에 수직)
-		const ux = -fz;
-		const uz = fx;
-		const half = DEFENSE.wall.length / 2;
-		this.ax = x - ux * half;
-		this.az = z - uz * half;
-		this.bx = x + ux * half;
-		this.bz = z + uz * half;
+		const seg = defenseWallSegment(x, z, orientation);
+		this.ax = seg.ax;
+		this.az = seg.az;
+		this.bx = seg.bx;
+		this.bz = seg.bz;
 
 		this.bodyMat = new THREE.MeshStandardMaterial({
 			color: 0x4a5a68,
@@ -322,7 +323,9 @@ export class DefenseWall {
 		this.group.add(this.body, this.topBar);
 		this.applyLevelVisual();
 		this.group.position.set(x, y, z);
-		// 박스 긴 축(X)을 (ux, uz) 방향으로 회전
+		// 박스 긴 축(X)을 세그먼트 방향으로 회전
+		const ux = this.bx - this.ax;
+		const uz = this.bz - this.az;
 		this.group.rotation.y = Math.atan2(-uz, ux);
 		scene.add(this.group);
 	}
@@ -394,106 +397,6 @@ export class DefenseWall {
 	dispose(scene: THREE.Scene): void {
 		scene.remove(this.group);
 		this.bodyMat.dispose();
-	}
-}
-
-/**
- * 건설 미리보기 — 메카 전방에 포탑 발자국 링 + 벽 고스트를 항상 표시한다.
- * 설치 가능 여부에 따라 색만 바꾼다 (메시 2개, 프레임 할당 없음).
- */
-export class BuildPreview {
-	private turretRing: THREE.Mesh;
-	private wallGhost: THREE.Mesh;
-	private rangeRing: THREE.Mesh;
-	private rangeRadius: number | null = null;
-	private turretMat: THREE.MeshBasicMaterial;
-	private wallMat: THREE.MeshBasicMaterial;
-	private lastOk: boolean | null = null;
-
-	constructor(scene: THREE.Scene) {
-		this.turretMat = new THREE.MeshBasicMaterial({
-			color: 0x00e5ff,
-			transparent: true,
-			opacity: 0.65,
-			side: THREE.DoubleSide,
-			depthWrite: false
-		});
-		this.wallMat = new THREE.MeshBasicMaterial({
-			color: 0x00e5ff,
-			transparent: true,
-			opacity: 0.35,
-			depthWrite: false
-		});
-		this.turretRing = new THREE.Mesh(GEO.previewTurret, this.turretMat);
-		this.turretRing.rotation.x = -Math.PI / 2;
-		this.turretRing.renderOrder = 6;
-		this.wallGhost = new THREE.Mesh(GEO.previewWall, this.wallMat);
-		this.wallGhost.renderOrder = 6;
-		// 선택한 타워 종류의 사거리 링 (단위 링을 스케일)
-		this.rangeRing = new THREE.Mesh(
-			new THREE.RingGeometry(0.985, 1, 64),
-			new THREE.MeshBasicMaterial({
-				color: 0x00e5ff,
-				transparent: true,
-				opacity: 0.35,
-				side: THREE.DoubleSide,
-				depthWrite: false
-			})
-		);
-		this.rangeRing.rotation.x = -Math.PI / 2;
-		this.rangeRing.renderOrder = 5;
-		this.rangeRing.visible = false;
-		scene.add(this.turretRing, this.wallGhost, this.rangeRing);
-	}
-
-	/** 건설 버튼에서 고른 타워 사거리 표시 (null이면 숨김) */
-	setRangeRadius(r: number | null): void {
-		this.rangeRadius = r;
-		this.rangeRing.visible = r !== null;
-		if (r !== null) this.rangeRing.scale.set(r, r, 1);
-	}
-
-	update(
-		playerPos: THREE.Vector3,
-		facingX: number,
-		facingZ: number,
-		groundYAt: (x: number, z: number) => number,
-		canAffordAny: boolean
-	): void {
-		const len = Math.hypot(facingX, facingZ) || 1;
-		const fx = facingX / len;
-		const fz = facingZ / len;
-		const tx = playerPos.x + fx * DEFENSE.buildFrontOffset;
-		const tz = playerPos.z + fz * DEFENSE.buildFrontOffset;
-		this.turretRing.position.set(tx, groundYAt(tx, tz) + 0.08, tz);
-		if (this.rangeRadius !== null) {
-			this.rangeRing.position.set(tx, groundYAt(tx, tz) + 0.07, tz);
-		}
-		const wx = playerPos.x + fx * DEFENSE.wallFrontOffset;
-		const wz = playerPos.z + fz * DEFENSE.wallFrontOffset;
-		this.wallGhost.position.set(wx, groundYAt(wx, wz) + 0.12, wz);
-		// 벽 긴 축은 facing에 수직 — DefenseWall과 같은 회전식
-		this.wallGhost.rotation.y = Math.atan2(-fx, -fz);
-		if (this.lastOk !== canAffordAny) {
-			this.lastOk = canAffordAny;
-			const color = canAffordAny ? 0x00e5ff : 0xff5544;
-			this.turretMat.color.setHex(color);
-			this.wallMat.color.setHex(color);
-		}
-	}
-
-	setVisible(v: boolean): void {
-		this.turretRing.visible = v;
-		this.wallGhost.visible = v;
-		this.rangeRing.visible = v && this.rangeRadius !== null;
-	}
-
-	dispose(scene: THREE.Scene): void {
-		scene.remove(this.turretRing, this.wallGhost, this.rangeRing);
-		this.turretMat.dispose();
-		this.wallMat.dispose();
-		this.rangeRing.geometry.dispose();
-		(this.rangeRing.material as THREE.Material).dispose();
 	}
 }
 

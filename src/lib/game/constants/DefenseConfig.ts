@@ -6,6 +6,12 @@
 export type GameMode = 'survival' | 'defense';
 export type DefenseBuildKind = 'ground' | 'antiair' | 'hybrid' | 'wall';
 export type DefenseTurretKind = Exclude<DefenseBuildKind, 'wall'>;
+/** 라운드 대기(설치/진입 보기) → 라운드 진행. 자동 진행은 없다 */
+export type DefensePhase = 'waiting' | 'wave';
+/** 대기 상태 보기: 2D 맵 설치 / 3D 맵 진입 */
+export type DefenseViewMode = 'map' | 'enter';
+/** 벽 방향: horizontal = 긴 축이 X, vertical = 긴 축이 Z */
+export type DefenseWallOrientation = 'horizontal' | 'vertical';
 
 export const DEFENSE = {
 	/** 코어 */
@@ -13,8 +19,6 @@ export const DEFENSE = {
 	coreRadius: 3.2,
 	coreRepairCost: 30,
 	coreRepairAmount: 180,
-	/** 수리는 메카가 코어 근처에 있을 때만 (코어 중심 기준 거리) */
-	coreRepairRange: 10,
 
 	/** 경제 (코인) */
 	startCoins: 90,
@@ -25,14 +29,18 @@ export const DEFENSE = {
 	waveClearRewardPerWave: 12,
 	noDamageBonus: 25,
 
-	/** 건설 — 메카 위치/바로 앞에만 설치 (원격 배치 금지) */
-	buildFrontOffset: 2.1,
-	wallFrontOffset: 2.7,
-	buildCooldownSec: 0.7,
+	/**
+	 * 건설 — 라운드 대기 상태의 2D 맵 설치 모드에서만, 탭한 공간에 즉시 설치.
+	 * 격자 스냅: 타워는 gridCell, 벽은 긴 축 방향 wall.length 간격으로 이어 붙는다.
+	 */
+	gridCell: 3,
 	maxTurrets: 8,
-	maxWalls: 12,
-	minTurretSpacing: 4.2,
-	minWallCenterSpacing: 4.2,
+	maxWalls: 20,
+	minTurretSpacing: 3.4,
+	/** 벽 세그먼트끼리 이보다 가까우면 겹침으로 본다 (끝점 접촉은 허용) */
+	minWallSegmentGap: 1.4,
+	/** 타워 중심과 벽 세그먼트 최소 거리 */
+	minTurretWallGap: 2.0,
 	minCoreBuildDistance: 6.5,
 
 	/**
@@ -176,12 +184,8 @@ export const DEFENSE = {
 	/** 이 반경 밖(적 스폰 지점 근처)에는 건설 불가 */
 	maxBuildRadius: 60,
 
-	/** 회수(철거) — 메카가 근처에 있을 때만, 남은 체력 비율 비례 환급 */
-	reclaimRange: 6.5,
-	/** 웨이브 중 환급 상한 (구매가 대비) — 무한 재배치 악용 방지 */
-	reclaimRefundRatio: 0.7,
-	/** 준비 단계 환급 비율 — 재배치 부담 완화 */
-	reclaimRefundRatioPrep: 0.95,
+	/** 회수(철거) — 대기 상태 2D 맵에서 선택해 회수, 남은 체력 비율 비례 환급 */
+	reclaimRefundRatio: 0.95,
 
 	/** 적 타겟팅 */
 	hunterRatio: 0.25,
@@ -191,13 +195,23 @@ export const DEFENSE = {
 	/** 보스 AOE가 코어에 닿을 때 적용 비율 */
 	coreAoeDamageRatio: 0.5,
 
-	/** 단계별 웨이브 */
-	firstPrepSec: 20,
-	prepSec: 15,
-	spawnIntervalSec: 0.75,
+	/**
+	 * 단계별 라운드 — 전체 한 판 약 15분 목표 (10라운드, 라운드당 전투 1분 안팎
+	 * + 설치/고민 시간). 강제 종료 타이머는 없다.
+	 */
+	targetRunSec: 15 * 60,
+	spawnIntervalSec: 0.6,
 	spawnRingRadius: 66,
 	finalWave: 10,
-	bossEveryWaves: 5
+	bossEveryWaves: 5,
+	/**
+	 * 라운드가 이 시간을 넘기면 압박이 커진다: 스폰 간격 단축 +
+	 * 새로 나오는 적 체력/공격 증가 (상한 overtimeMaxBonus).
+	 */
+	overtimeStartSec: 75,
+	overtimeSpawnIntervalMult: 0.55,
+	overtimeBonusPer10Sec: 0.03,
+	overtimeMaxBonus: 0.3
 } as const;
 
 export interface DefenseWavePlan {
@@ -217,7 +231,8 @@ export interface DefenseWavePlan {
 /** 웨이브 번호 → 구성/강화 곡선. 최소 5웨이브 이상 성립하도록 완만하게 오른다. */
 export function defenseWavePlan(wave: number): DefenseWavePlan {
 	const w = Math.max(1, Math.floor(wave));
-	const enemyCount = Math.min(14 + (w - 1) * 6, 64);
+	// 15분 목표: 스폰만으로 라운드가 늘어지지 않게 총량을 억제 (12→48)
+	const enemyCount = Math.min(12 + (w - 1) * 5, 48);
 	const flyingRatio = Math.min(
 		DEFENSE.flying.ratioBase + (w - 1) * DEFENSE.flying.ratioPerWave,
 		DEFENSE.flying.ratioMax
@@ -228,8 +243,8 @@ export function defenseWavePlan(wave: number): DefenseWavePlan {
 		flyingCount: Math.round(enemyCount * flyingRatio),
 		directionCount: w >= 6 ? 3 : w >= 3 ? 2 : 1,
 		hasBoss: w % DEFENSE.bossEveryWaves === 0,
-		hpScale: 1 + (w - 1) * 0.2,
-		attackScale: 1 + (w - 1) * 0.1,
+		hpScale: 1 + (w - 1) * 0.18,
+		attackScale: 1 + (w - 1) * 0.09,
 		speedScale: Math.min(1 + (w - 1) * 0.03, 1.3),
 		clearReward: DEFENSE.waveClearRewardBase + (w - 1) * DEFENSE.waveClearRewardPerWave
 	};
@@ -245,4 +260,226 @@ export function turretCanTarget(kind: DefenseTurretKind, isFlying: boolean): boo
 	if (kind === 'ground') return !isFlying;
 	if (kind === 'antiair') return isFlying;
 	return true; // hybrid
+}
+
+// ── 2D 맵 설치: 격자 스냅 + 배치 검증 (엔진과 설치 UI가 같은 규칙을 쓴다) ──
+
+export interface DefenseTurretDesc {
+	id: number;
+	kind: DefenseTurretKind;
+	level: number;
+	evolved: 'ground' | 'air' | null;
+	onPad: boolean;
+	x: number;
+	z: number;
+	range: number;
+	nextUpgradeCost: number | null;
+	canEvolve: boolean;
+	refund: number;
+}
+
+export interface DefenseWallDesc {
+	id: number;
+	level: number;
+	hpRatio: number;
+	ax: number;
+	az: number;
+	bx: number;
+	bz: number;
+	nextUpgradeCost: number | null;
+	refund: number;
+}
+
+export type DefensePlacementReason =
+	| 'insufficient'
+	| 'cap'
+	| 'spacing'
+	| 'too-close-core'
+	| 'too-far'
+	| 'pad-occupied';
+
+/** 벽 세그먼트 양 끝 (중심 + 방향) */
+export function defenseWallSegment(
+	x: number,
+	z: number,
+	orientation: DefenseWallOrientation
+): { ax: number; az: number; bx: number; bz: number } {
+	const half = DEFENSE.wall.length / 2;
+	return orientation === 'horizontal'
+		? { ax: x - half, az: z, bx: x + half, bz: z }
+		: { ax: x, az: z - half, bx: x, bz: z + half };
+}
+
+/**
+ * 설치 좌표 스냅.
+ * - 타워: 패드 근처면 패드 중심, 아니면 gridCell 격자
+ * - 벽: 긴 축 방향은 wall.length 간격(끝끼리 이어 붙음), 수직 방향은 gridCell
+ */
+export function snapDefensePlacement(
+	kind: DefenseBuildKind,
+	x: number,
+	z: number,
+	orientation: DefenseWallOrientation
+): { x: number; z: number; padIndex: number } {
+	const cell = DEFENSE.gridCell;
+	if (kind === 'wall') {
+		const along = DEFENSE.wall.length;
+		return orientation === 'horizontal'
+			? { x: Math.round(x / along) * along, z: Math.round(z / cell) * cell, padIndex: -1 }
+			: { x: Math.round(x / cell) * cell, z: Math.round(z / along) * along, padIndex: -1 };
+	}
+	for (let i = 0; i < DEFENSE.pads.length; i++) {
+		const pad = DEFENSE.pads[i];
+		if (Math.hypot(x - pad.x, z - pad.z) <= DEFENSE.padRadius + cell * 0.5) {
+			return { x: pad.x, z: pad.z, padIndex: i };
+		}
+	}
+	return { x: Math.round(x / cell) * cell, z: Math.round(z / cell) * cell, padIndex: -1 };
+}
+
+function pointSegmentDistSq(
+	px: number,
+	pz: number,
+	ax: number,
+	az: number,
+	bx: number,
+	bz: number
+): { distSq: number; t: number } {
+	const abx = bx - ax;
+	const abz = bz - az;
+	const lenSq = abx * abx + abz * abz;
+	const t =
+		lenSq < 1e-9
+			? 0
+			: Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+	const dx = px - (ax + abx * t);
+	const dz = pz - (az + abz * t);
+	return { distSq: dx * dx + dz * dz, t };
+}
+
+/** 두 세그먼트 최소 거리²와, 가장 가까운 점이 양쪽 모두 끝점인지 */
+function segmentSegmentDistSq(
+	a: { ax: number; az: number; bx: number; bz: number },
+	b: { ax: number; az: number; bx: number; bz: number }
+): { distSq: number; endpointTouch: boolean } {
+	const candidates = [
+		{ ...pointSegmentDistSq(a.ax, a.az, b.ax, b.az, b.bx, b.bz), endA: true },
+		{ ...pointSegmentDistSq(a.bx, a.bz, b.ax, b.az, b.bx, b.bz), endA: true },
+		{ ...pointSegmentDistSq(b.ax, b.az, a.ax, a.az, a.bx, a.bz), endA: false },
+		{ ...pointSegmentDistSq(b.bx, b.bz, a.ax, a.az, a.bx, a.bz), endA: false }
+	];
+	let best = candidates[0];
+	for (const c of candidates) if (c.distSq < best.distSq) best = c;
+	// 끝점끼리 닿는 경우(모서리/이어 붙이기)는 겹침이 아니다
+	const endpointTouch = best.t <= 0.001 || best.t >= 0.999;
+	return { distSq: best.distSq, endpointTouch };
+}
+
+function segmentsCross(
+	a: { ax: number; az: number; bx: number; bz: number },
+	b: { ax: number; az: number; bx: number; bz: number }
+): boolean {
+	const d = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) =>
+		(rx - px) * (qz - pz) - (qx - px) * (rz - pz);
+	const d1 = d(b.ax, b.az, b.bx, b.bz, a.ax, a.az);
+	const d2 = d(b.ax, b.az, b.bx, b.bz, a.bx, a.bz);
+	const d3 = d(a.ax, a.az, a.bx, a.bz, b.ax, b.az);
+	const d4 = d(a.ax, a.az, a.bx, a.bz, b.bx, b.bz);
+	return (
+		((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+	);
+}
+
+/**
+ * 스냅된 좌표에 설치 가능한지 검증. 가능하면 null, 아니면 거부 사유.
+ * 코인/상한까지 포함해 UI 미리보기 색과 엔진 판정이 일치하게 한다.
+ */
+export function validateDefensePlacement(
+	kind: DefenseBuildKind,
+	x: number,
+	z: number,
+	orientation: DefenseWallOrientation,
+	turrets: readonly DefenseTurretDesc[],
+	walls: readonly DefenseWallDesc[],
+	coins: number
+): DefensePlacementReason | null {
+	if (coins < defenseBuildCost(kind)) return 'insufficient';
+	if (Math.hypot(x, z) < DEFENSE.minCoreBuildDistance) return 'too-close-core';
+	if (Math.hypot(x, z) > DEFENSE.maxBuildRadius) return 'too-far';
+
+	if (kind === 'wall') {
+		if (walls.length >= DEFENSE.maxWalls) return 'cap';
+		const seg = defenseWallSegment(x, z, orientation);
+		// 벽 양 끝도 코어/건설 반경을 침범하면 안 된다
+		for (const [ex, ez] of [
+			[seg.ax, seg.az],
+			[seg.bx, seg.bz]
+		]) {
+			if (Math.hypot(ex, ez) < DEFENSE.minCoreBuildDistance) return 'too-close-core';
+			if (Math.hypot(ex, ez) > DEFENSE.maxBuildRadius) return 'too-far';
+		}
+		for (const w of walls) {
+			if (segmentsCross(seg, w)) return 'spacing';
+			const { distSq, endpointTouch } = segmentSegmentDistSq(seg, w);
+			if (distSq < DEFENSE.minWallSegmentGap ** 2 && !endpointTouch) return 'spacing';
+			// 같은 자리/완전 겹침 (끝점 접촉으로 오판 방지)
+			if (distSq < 0.01 && Math.hypot(x - (w.ax + w.bx) / 2, z - (w.az + w.bz) / 2) < 1) {
+				return 'spacing';
+			}
+		}
+		for (const t of turrets) {
+			const { distSq } = pointSegmentDistSq(t.x, t.z, seg.ax, seg.az, seg.bx, seg.bz);
+			if (distSq < DEFENSE.minTurretWallGap ** 2) return 'spacing';
+		}
+		return null;
+	}
+
+	if (turrets.length >= DEFENSE.maxTurrets) return 'cap';
+	const padIdx = DEFENSE.pads.findIndex(
+		(p) => Math.hypot(x - p.x, z - p.z) < 0.5
+	);
+	if (padIdx >= 0 && turrets.some((t) => t.onPad && Math.hypot(t.x - x, t.z - z) < 0.5)) {
+		return 'pad-occupied';
+	}
+	for (const t of turrets) {
+		if (Math.hypot(t.x - x, t.z - z) < DEFENSE.minTurretSpacing) return 'spacing';
+	}
+	for (const w of walls) {
+		const { distSq } = pointSegmentDistSq(x, z, w.ax, w.az, w.bx, w.bz);
+		if (distSq < DEFENSE.minTurretWallGap ** 2) return 'spacing';
+	}
+	return null;
+}
+
+/** DefenseSystem.snapshot() 결과 */
+export interface DefenseSnapshot {
+	coins: number;
+	coreHp: number;
+	coreMaxHp: number;
+	turretCount: number;
+	maxTurrets: number;
+	wallCount: number;
+	maxWalls: number;
+	turrets: DefenseTurretDesc[];
+	walls: DefenseWallDesc[];
+	pads: { x: number; z: number; occupied: boolean }[];
+	paths: { points: { x: number; z: number }[]; blocked: boolean }[];
+}
+
+/** GameEngine이 'defense-state' 이벤트로 보내는 전체 상태 */
+export interface DefenseHudState extends DefenseSnapshot {
+	wave: number;
+	finalWave: number;
+	phase: DefensePhase;
+	view: DefenseViewMode;
+	/** 전체 경과 시간(초) — 대기+라운드 포함, 일시정지/카드 선택 제외 */
+	elapsedSec: number;
+	targetRunSec: number;
+	overtime: boolean;
+	remaining: number;
+	spawnDirs: number[];
+	enemyCount: number;
+	flyingCount: number;
+	hasBoss: boolean;
+	player: { x: number; z: number };
 }

@@ -17,9 +17,10 @@
 	import InputSettingsModal from '$lib/components/InputSettingsModal.svelte';
 	import HudEvoMiniPreview from '$lib/components/HUD/HudEvoMiniPreview.svelte';
 	import TouchControls from '$lib/components/HUD/TouchControls.svelte';
+	import DefenseMapOverlay from '$lib/components/HUD/DefenseMapOverlay.svelte';
 	import { locale, translate as tr, numberLocaleTag } from '$lib/i18n';
 	import type { MechBase } from '$lib/domain/types';
-	import { DEFENSE, defenseBuildCost, type DefenseBuildKind } from '$lib/game/constants/DefenseConfig';
+	import type { DefenseHudState } from '$lib/game/constants/DefenseConfig';
 
 	let { mode = 'survival' }: { mode?: 'survival' | 'defense' } = $props();
 	const isDefense = $derived(mode === 'defense');
@@ -58,7 +59,7 @@
 			walls: { ax: number; az: number; bx: number; bz: number }[];
 			pads: { x: number; z: number }[];
 			spawnDirs: number[];
-			phase: 'prep' | 'wave';
+			phase: 'waiting' | 'wave';
 		};
 	}
 
@@ -138,9 +139,9 @@
 				const sx = wx(Math.cos(dir) * 66);
 				const sz = wz(Math.sin(dir) * 66);
 				ctx.beginPath();
-				ctx.arc(sx, sz, d.phase === 'prep' ? 5 : 3.4, 0, Math.PI * 2);
+				ctx.arc(sx, sz, d.phase === 'waiting' ? 5 : 3.4, 0, Math.PI * 2);
 				ctx.fillStyle =
-					d.phase === 'prep' ? 'rgba(255,60,60,0.85)' : 'rgba(255,60,60,0.4)';
+					d.phase === 'waiting' ? 'rgba(255,60,60,0.85)' : 'rgba(255,60,60,0.4)';
 				ctx.fill();
 			}
 			ctx.beginPath();
@@ -339,32 +340,7 @@
 
 	// ── 키보드: 일시정지 / 카드 선택 ────────────────────────────────────────
 	// ── 코어 디펜스 ─────────────────────────────────────────────────────────────
-	interface DefenseState {
-		coins: number;
-		coreHp: number;
-		coreMaxHp: number;
-		turretCount: number;
-		maxTurrets: number;
-		wallCount: number;
-		maxWalls: number;
-		reclaim: { kind: DefenseBuildKind; refund: number } | null;
-		upgrade: {
-			target: 'wall' | 'turret';
-			level: number;
-			nextCost: number | null;
-			canEvolve: boolean;
-			evolveCost: number;
-		} | null;
-		wave: number;
-		finalWave: number;
-		phase: 'prep' | 'wave';
-		prepRemaining: number;
-		remaining: number;
-		spawnDirs: number[];
-		enemyCount: number;
-		flyingCount: number;
-		hasBoss: boolean;
-	}
+	type DefenseState = DefenseHudState;
 	let defenseState = $state<DefenseState | null>(null);
 	let defenseBanner = $state('');
 	let defenseBannerTimer = 0;
@@ -413,13 +389,13 @@
 					: '')
 		);
 	}
-	function defenseBuild(kind: DefenseBuildKind): void {
-		EventBus.emit('defense-preview-kind', { kind });
-		EventBus.emit('defense-build', { kind });
+	function formatDefenseTime(sec: number): string {
+		const m = Math.floor(sec / 60);
+		return `${m}:${String(sec % 60).padStart(2, '0')}`;
 	}
-	function defensePreview(kind: DefenseBuildKind | null): void {
-		EventBus.emit('defense-preview-kind', { kind });
-	}
+	const defenseMapView = $derived(
+		isDefense && defenseState?.phase === 'waiting' && defenseState?.view === 'map'
+	);
 
 	function onKeydown(e: KeyboardEvent): void {
 		if (e.code === 'Escape') {
@@ -438,22 +414,18 @@
 			togglePause();
 			return;
 		}
-		if (isDefense && !showCards && !gameOver && !pauseOpen) {
-			const buildKeys: Record<string, DefenseBuildKind> = {
-				KeyB: 'ground',
-				KeyV: 'antiair',
-				KeyN: 'hybrid',
-				KeyF: 'wall'
-			};
-			if (buildKeys[e.code]) {
-				defenseBuild(buildKeys[e.code]);
+		if (isDefense && !showCards && !gameOver && !pauseOpen && defenseState?.phase === 'waiting') {
+			// 대기 상태: M으로 설치/진입 보기 전환, Enter로 라운드 시작 (맵 모드 Enter는 오버레이가 처리)
+			if (e.code === 'KeyM') {
+				EventBus.emit('defense-view-mode', {
+					view: defenseState.view === 'map' ? 'enter' : 'map'
+				});
 				return;
 			}
-			if (e.code === 'KeyR') EventBus.emit('defense-repair');
-			else if (e.code === 'KeyX') EventBus.emit('defense-reclaim');
-			else if (e.code === 'KeyG') EventBus.emit('defense-upgrade');
-			else if (e.code === 'KeyT') EventBus.emit('defense-evolve', { mode: 'ground' });
-			else if (e.code === 'KeyY') EventBus.emit('defense-evolve', { mode: 'air' });
+			if (e.code === 'Enter' && defenseState.view === 'enter' && !e.repeat) {
+				EventBus.emit('defense-start-round');
+				return;
+			}
 		}
 		if (!showCards) return;
 		if (e.code === 'Digit1' || e.key === '1') selectCard(0);
@@ -826,10 +798,18 @@
 		</div>
 	{/if}
 
-	<TouchControls visible={!pauseOpen && !showCards && !gameOver} onPause={togglePause} />
+	<TouchControls
+		visible={!pauseOpen && !showCards && !gameOver && !defenseMapView}
+		onPause={togglePause}
+	/>
 
-	<!-- ── 코어 디펜스 패널 ─────────────────────────────────────────────────── -->
-	{#if isDefense && defenseState}
+	<!-- ── 코어 디펜스: 대기 상태 2D 맵 설치 모드 ─────────────────────────── -->
+	{#if isDefense && defenseState && defenseMapView && !gameOver}
+		<DefenseMapOverlay defense={defenseState} onPause={togglePause} />
+	{/if}
+
+	<!-- ── 코어 디펜스 패널 (라운드 중 / 맵 진입 모드) ─────────────────────── -->
+	{#if isDefense && defenseState && !defenseMapView}
 		<div class="defense-top">
 			<div class="defense-core-row">
 				<span class="defense-core-label">{tr($locale, 'defense.core')}</span>
@@ -844,6 +824,16 @@
 				</div>
 				<span class="defense-core-hp">{defenseState.coreHp}/{defenseState.coreMaxHp}</span>
 				<span class="defense-coins">● {defenseState.coins}</span>
+				<span
+					class={[
+						'defense-elapsed',
+						{ over: defenseState.elapsedSec > defenseState.targetRunSec }
+					]}
+				>
+					{formatDefenseTime(defenseState.elapsedSec)} / {formatDefenseTime(
+						defenseState.targetRunSec
+					)}
+				</span>
 			</div>
 			<div class="defense-wave-row">
 				<span>
@@ -852,10 +842,8 @@
 						final: defenseState.finalWave
 					})}
 				</span>
-				{#if defenseState.phase === 'prep'}
-					<span class="defense-prep">
-						{tr($locale, 'defense.prep', { sec: defenseState.prepRemaining })}
-					</span>
+				{#if defenseState.phase === 'waiting'}
+					<span class="defense-prep">{tr($locale, 'defense.waiting')}</span>
 					<span>
 						{tr($locale, 'defense.prepNext', {
 							count: defenseState.enemyCount,
@@ -868,105 +856,39 @@
 					</span>
 				{:else}
 					<span>{tr($locale, 'defense.waveLeft', { count: defenseState.remaining })}</span>
+					{#if defenseState.overtime}
+						<span class="defense-overtime">{tr($locale, 'defense.overtime')}</span>
+					{/if}
 				{/if}
 			</div>
 		</div>
 
-		{#if defenseBanner}
-			<div class="defense-banner">{defenseBanner}</div>
-		{/if}
-		{#if defenseToast}
-			<div class="defense-toast">{defenseToast}</div>
-		{/if}
-
-		{#if !gameOver && !showCards && !pauseOpen}
-			<div class="defense-build">
-				{#each [{ kind: 'ground' as const, key: 'B', label: 'defense.buildGround', cls: 'ground' }, { kind: 'antiair' as const, key: 'V', label: 'defense.buildAntiair', cls: 'antiair' }, { kind: 'hybrid' as const, key: 'N', label: 'defense.buildHybrid', cls: 'hybrid' }, { kind: 'wall' as const, key: 'F', label: 'defense.buildWall', cls: 'wall' }] as b (b.kind)}
-					<button
-						type="button"
-						class="defense-btn {b.cls} {b.kind === 'wall' && defenseState.phase !== 'prep'
-							? 'dim'
-							: ''}"
-						disabled={defenseState.coins < defenseBuildCost(b.kind) ||
-							(b.kind === 'wall'
-								? defenseState.wallCount >= defenseState.maxWalls
-								: defenseState.turretCount >= defenseState.maxTurrets)}
-						onpointerenter={() => defensePreview(b.kind)}
-						onpointerleave={() => defensePreview(null)}
-						onclick={() => defenseBuild(b.kind)}
-					>
-						<span>{tr($locale, b.label)}</span>
-						<span class="defense-price">●{defenseBuildCost(b.kind)} [{b.key}]</span>
-					</button>
-				{/each}
+		{#if defenseState.phase === 'waiting' && !gameOver && !showCards && !pauseOpen}
+			<div class="defense-enter-actions">
 				<button
 					type="button"
-					class="defense-btn"
-					disabled={defenseState.coins < DEFENSE.coreRepairCost}
-					onclick={() => EventBus.emit('defense-repair')}
+					class="defense-mode-btn"
+					onclick={() => EventBus.emit('defense-view-mode', { view: 'map' })}
 				>
-					<span>{tr($locale, 'defense.repair')}</span>
-					<span class="defense-price">●{DEFENSE.coreRepairCost} [R]</span>
+					{tr($locale, 'defense.mapInstall')}
 				</button>
 				<button
 					type="button"
-					class="defense-btn"
-					disabled={!defenseState.upgrade ||
-						(defenseState.upgrade.nextCost !== null &&
-							defenseState.coins < defenseState.upgrade.nextCost)}
-					onclick={() => EventBus.emit('defense-upgrade')}
+					class="defense-start-btn"
+					onclick={() => EventBus.emit('defense-start-round')}
 				>
-					<span>
-						{tr($locale, 'defense.upgrade')}
-						{#if defenseState.upgrade}
-							{tr($locale, 'defense.level', { level: defenseState.upgrade.level })}
-						{/if}
-					</span>
-					<span class="defense-price">
-						{#if defenseState.upgrade?.nextCost != null}
-							●{defenseState.upgrade.nextCost} [G]
-						{:else if defenseState.upgrade}
-							{tr($locale, 'defense.maxLevel')}
-						{:else}
-							[G]
-						{/if}
-					</span>
+					{tr($locale, 'defense.startRound', { wave: defenseState.wave })}
 				</button>
-				<button
-					type="button"
-					class="defense-btn"
-					disabled={!defenseState.reclaim}
-					onclick={() => EventBus.emit('defense-reclaim')}
-				>
-					<span>{tr($locale, 'defense.reclaim')}</span>
-					<span class="defense-price">
-						{#if defenseState.reclaim}+●{defenseState.reclaim.refund}{/if} [X]
-					</span>
-				</button>
-				{#if defenseState.upgrade?.canEvolve}
-					<button
-						type="button"
-						class="defense-btn ground"
-						disabled={defenseState.coins < defenseState.upgrade.evolveCost}
-						onclick={() => EventBus.emit('defense-evolve', { mode: 'ground' })}
-					>
-						<span>{tr($locale, 'defense.evolveGround')}</span>
-						<span class="defense-price">●{defenseState.upgrade.evolveCost} [T]</span>
-					</button>
-					<button
-						type="button"
-						class="defense-btn antiair"
-						disabled={defenseState.coins < defenseState.upgrade.evolveCost}
-						onclick={() => EventBus.emit('defense-evolve', { mode: 'air' })}
-					>
-						<span>{tr($locale, 'defense.evolveAir')}</span>
-						<span class="defense-price">●{defenseState.upgrade.evolveCost} [Y]</span>
-					</button>
-				{/if}
 			</div>
 		{/if}
 	{/if}
 
+	{#if isDefense && defenseBanner}
+		<div class="defense-banner">{defenseBanner}</div>
+	{/if}
+	{#if isDefense && defenseToast}
+		<div class={['defense-toast', { 'in-map': defenseMapView }]}>{defenseToast}</div>
+	{/if}
 
 	<!-- ── 일시정지 (ESC) ───────────────────────────────────────────────────── -->
 	{#if pauseOpen}
@@ -1568,6 +1490,7 @@
 	.card-overlay {
 		position: absolute;
 		inset: 0;
+		z-index: 60;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -2295,69 +2218,61 @@
 		font-weight: 700;
 		white-space: nowrap;
 	}
-	.defense-build {
+	.defense-elapsed {
+		color: #cfe9ff;
+		font-variant-numeric: tabular-nums;
+	}
+	.defense-elapsed.over {
+		color: #ff9d7a;
+	}
+	.defense-overtime {
+		color: #ff9d7a;
+		font-weight: 800;
+	}
+	.defense-toast.in-map {
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
+	}
+	.defense-enter-actions {
 		position: absolute;
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 35;
 		display: flex;
-		flex-wrap: wrap;
-		justify-content: center;
-		gap: 6px;
-		max-width: min(96vw, 760px);
-	}
-	.defense-btn {
-		display: flex;
-		flex-direction: column;
 		align-items: center;
-		gap: 1px;
-		min-width: 76px;
-		padding: 7px 9px;
-		border-radius: 9px;
-		border: 1px solid rgba(160, 210, 255, 0.5);
-		background: rgba(8, 18, 30, 0.86);
-		color: #e8f6ff;
-		font-size: 0.74rem;
-		font-weight: 700;
+		gap: 12px;
+	}
+	.defense-mode-btn,
+	.defense-start-btn {
+		border-radius: 12px;
+		font-weight: 800;
 		cursor: pointer;
 		touch-action: manipulation;
 	}
-	.defense-btn:disabled {
-		opacity: 0.42;
-		cursor: default;
+	.defense-mode-btn {
+		border: 1.5px solid rgba(160, 210, 255, 0.6);
+		background: rgba(8, 18, 30, 0.92);
+		color: #e8f6ff;
+		padding: 13px 16px;
+		font-size: 0.88rem;
 	}
-	.defense-btn.dim {
-		opacity: 0.45;
-	}
-	.defense-btn.ground {
-		border-color: rgba(255, 136, 48, 0.85);
-	}
-	.defense-btn.antiair {
-		border-color: rgba(51, 204, 255, 0.85);
-	}
-	.defense-btn.hybrid {
-		border-color: rgba(187, 102, 255, 0.85);
-	}
-	.defense-btn.wall {
-		border-color: rgba(127, 168, 201, 0.85);
-	}
-	.defense-price {
-		color: #ffd34d;
-		font-size: 0.68rem;
+	.defense-start-btn {
+		border: 2px solid #8dffb0;
+		background: linear-gradient(180deg, #1d6b38, #124d27);
+		color: #eafff0;
+		padding: 15px 30px;
+		font-size: 1.05rem;
+		box-shadow: 0 6px 22px rgba(40, 220, 110, 0.35);
 	}
 	@media (pointer: coarse) {
-		.defense-build {
+		.defense-enter-actions {
 			bottom: calc(env(safe-area-inset-bottom, 0px) + 168px);
-			max-width: 72vw;
-		}
-		.defense-btn {
-			min-width: 64px;
-			padding: 6px 7px;
-			font-size: 0.68rem;
 		}
 		.defense-toast {
 			bottom: calc(env(safe-area-inset-bottom, 0px) + 252px);
+		}
+		.defense-toast.in-map {
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
 		}
 		.defense-top {
 			top: calc(env(safe-area-inset-top, 0px) + 96px);

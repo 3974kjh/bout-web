@@ -2,16 +2,17 @@ import * as THREE from 'three';
 import {
 	DEFENSE,
 	defenseBuildCost,
+	snapDefensePlacement,
 	turretCanTarget,
+	validateDefensePlacement,
 	type DefenseBuildKind,
-	type DefenseTurretKind
+	type DefenseSnapshot,
+	type DefenseTurretDesc,
+	type DefenseTurretKind,
+	type DefenseWallDesc,
+	type DefenseWallOrientation
 } from '../constants/DefenseConfig';
-import {
-	BuildPreview,
-	DefenseTurret,
-	DefenseWall,
-	ReactorCore
-} from '../entities/DefenseStructures';
+import { DefenseTurret, DefenseWall, ReactorCore } from '../entities/DefenseStructures';
 import { CoinDropManager } from '../entities/CoinDropManager';
 import type { Monster } from '../entities/Monster';
 import type { PlayerUpgrades } from '$lib/domain/types';
@@ -24,36 +25,14 @@ export type DefenseFeedback =
 	| 'insufficient'
 	| 'cap'
 	| 'spacing'
-	| 'cooldown'
 	| 'core-full'
 	| 'too-close-core'
-	| 'too-far-core'
-	| 'prep-only'
-	| 'pad-occupied'
 	| 'too-far'
+	| 'waiting-only'
+	| 'pad-occupied'
 	| 'upgraded'
 	| 'max-level'
-	| 'no-upgrade-target'
-	| 'no-reclaim-target';
-
-export interface DefenseSnapshot {
-	coins: number;
-	coreHp: number;
-	coreMaxHp: number;
-	turretCount: number;
-	maxTurrets: number;
-	wallCount: number;
-	maxWalls: number;
-	reclaim: { kind: DefenseBuildKind; refund: number } | null;
-	/** 근처 구조물 강화 대상. 최대 레벨이면 nextCost=null, 타워 Lv3이면 진화 가능 */
-	upgrade: {
-		target: 'wall' | 'turret';
-		level: number;
-		nextCost: number | null;
-		canEvolve: boolean;
-		evolveCost: number;
-	} | null;
-}
+	| 'no-target';
 
 type TurretFireFn = (
 	origin: THREE.Vector3,
@@ -67,8 +46,8 @@ type TurretFireFn = (
 
 /**
  * 코어 디펜스 구조물·경제 시스템.
- * 건설/회수/수리는 전부 메카 현재 위치 기준 — 원격 배치는 없다.
- * 웨이브 진행(단계·스폰)은 GameEngine이 맡고, 여기는 구조물과 코인만 관리한다.
+ * 설치/회수/강화/수리는 라운드 대기 상태의 2D 맵에서 좌표로 즉시 수행한다.
+ * 라운드 진행(단계·스폰)은 GameEngine이 맡고, 여기는 구조물과 코인만 관리한다.
  */
 export class DefenseSystem {
 	readonly core: ReactorCore;
@@ -80,16 +59,9 @@ export class DefenseSystem {
 	private onTurretFire: TurretFireFn;
 	private turrets: DefenseTurret[] = [];
 	private walls: DefenseWall[] = [];
-	private preview: BuildPreview;
 	private coinDrops: CoinDropManager;
-	private buildCooldown = 0;
-	private reclaimTarget: DefenseTurret | DefenseWall | null = null;
-	private reclaimRing: THREE.Mesh;
-	private reclaimRingMat: THREE.MeshBasicMaterial;
-	/** 근처 타워 사거리 링 */
-	private turretRangeRing: THREE.Mesh;
+	private nextStructureId = 1;
 	private lastCardRangeMult = 1;
-	private previewKind: DefenseBuildKind | null = null;
 	private padMeshes: { ring: THREE.Mesh; mat: THREE.MeshBasicMaterial }[] = [];
 	private _origin = new THREE.Vector3();
 
@@ -97,37 +69,7 @@ export class DefenseSystem {
 		this.scene = scene;
 		this.onTurretFire = onTurretFire;
 		this.core = new ReactorCore(scene, this.corePos.x, this.corePos.z);
-		this.preview = new BuildPreview(scene);
 		this.coinDrops = new CoinDropManager(scene);
-		this.reclaimRingMat = new THREE.MeshBasicMaterial({
-			color: 0xffcc33,
-			transparent: true,
-			opacity: 0.85,
-			side: THREE.DoubleSide,
-			depthWrite: false
-		});
-		this.reclaimRing = new THREE.Mesh(
-			new THREE.RingGeometry(1.5, 1.75, 32),
-			this.reclaimRingMat
-		);
-		this.reclaimRing.rotation.x = -Math.PI / 2;
-		this.reclaimRing.renderOrder = 6;
-		this.reclaimRing.visible = false;
-		scene.add(this.reclaimRing);
-		this.turretRangeRing = new THREE.Mesh(
-			new THREE.RingGeometry(0.985, 1, 64),
-			new THREE.MeshBasicMaterial({
-				color: 0xffcc33,
-				transparent: true,
-				opacity: 0.4,
-				side: THREE.DoubleSide,
-				depthWrite: false
-			})
-		);
-		this.turretRangeRing.rotation.x = -Math.PI / 2;
-		this.turretRangeRing.renderOrder = 5;
-		this.turretRangeRing.visible = false;
-		scene.add(this.turretRangeRing);
 		// 건설 패드 표시 (바닥 링 + 옅은 원판)
 		for (const pad of DEFENSE.pads) {
 			const mat = new THREE.MeshBasicMaterial({
@@ -147,15 +89,6 @@ export class DefenseSystem {
 			scene.add(ring);
 			this.padMeshes.push({ ring, mat });
 		}
-	}
-
-	/** 해당 위치가 속한 패드 index (없으면 -1) */
-	private padAt(x: number, z: number): number {
-		for (let i = 0; i < DEFENSE.pads.length; i++) {
-			const pad = DEFENSE.pads[i];
-			if (Math.hypot(x - pad.x, z - pad.z) <= DEFENSE.padRadius) return i;
-		}
-		return -1;
 	}
 
 	private refreshPadVisuals(): void {
@@ -179,17 +112,44 @@ export class DefenseSystem {
 		);
 	}
 
-	/** 건설 버튼에서 고른 종류의 미리보기 사거리 (벽이면 숨김) */
-	setPreviewKind(kind: DefenseBuildKind | null): void {
-		this.previewKind = kind;
-		if (!kind || kind === 'wall') this.preview.setRangeRadius(null);
-	}
-
 	get coreDestroyed(): boolean {
 		return this.coreHp <= 0;
 	}
 
-	snapshot(phase: 'prep' | 'wave'): DefenseSnapshot {
+	private turretDesc(t: DefenseTurret): DefenseTurretDesc {
+		return {
+			id: t.id,
+			kind: t.kind,
+			level: t.level,
+			evolved: t.evolved,
+			onPad: t.onPad,
+			x: t.position.x,
+			z: t.position.z,
+			range: this.effectiveRange(t),
+			nextUpgradeCost: t.nextUpgradeCost,
+			canEvolve: t.level >= DEFENSE.turretLevels.length && !t.evolved,
+			refund: this.refundFor(t)
+		};
+	}
+
+	private wallDesc(w: DefenseWall): DefenseWallDesc {
+		return {
+			id: w.id,
+			level: w.level,
+			hpRatio: w.hpRatio,
+			ax: w.ax,
+			az: w.az,
+			bx: w.bx,
+			bz: w.bz,
+			nextUpgradeCost: w.nextUpgradeCost,
+			refund: this.refundFor(w)
+		};
+	}
+
+	/**
+	 * HUD/2D 맵 상태. spawnDirs가 주어지면(대기 상태) 예상 경로까지 계산한다.
+	 */
+	snapshot(spawnDirs: readonly number[] | null): DefenseSnapshot {
 		return {
 			coins: this.coins,
 			coreHp: Math.ceil(this.coreHp),
@@ -198,24 +158,16 @@ export class DefenseSystem {
 			maxTurrets: DEFENSE.maxTurrets,
 			wallCount: this.walls.length,
 			maxWalls: DEFENSE.maxWalls,
-			reclaim: this.reclaimTarget
-				? {
-						kind: this.reclaimTarget instanceof DefenseWall ? 'wall' : this.reclaimTarget.kind,
-						refund: this.refundFor(this.reclaimTarget, phase)
-					}
-				: null,
-			upgrade: this.reclaimTarget
-				? {
-						target: this.reclaimTarget instanceof DefenseWall ? 'wall' : 'turret',
-						level: this.reclaimTarget.level,
-						nextCost: this.reclaimTarget.nextUpgradeCost,
-						canEvolve:
-							this.reclaimTarget instanceof DefenseTurret &&
-							this.reclaimTarget.level >= DEFENSE.turretLevels.length &&
-							!this.reclaimTarget.evolved,
-						evolveCost: DEFENSE.evolution.cost
-					}
-				: null
+			turrets: this.turrets.map((t) => this.turretDesc(t)),
+			walls: this.walls.map((w) => this.wallDesc(w)),
+			pads: DEFENSE.pads.map((pad) => ({
+				x: pad.x,
+				z: pad.z,
+				occupied: this.turrets.some(
+					(t) => t.onPad && Math.hypot(t.position.x - pad.x, t.position.z - pad.z) < 0.5
+				)
+			})),
+			paths: spawnDirs ? this.expectedPaths(spawnDirs) : []
 		};
 	}
 
@@ -230,6 +182,63 @@ export class DefenseSystem {
 			walls: this.walls.map((w) => ({ ax: w.ax, az: w.az, bx: w.bx, bz: w.bz })),
 			pads: DEFENSE.pads.map((p) => ({ x: p.x, z: p.z }))
 		};
+	}
+
+	/**
+	 * 스폰 방향별 예상 진입 경로 — 코어 거리장 기울기를 따라간다.
+	 * 완전히 봉쇄됐으면 blocked=true이고 경로는 최단 돌파 벽 앞까지만 그린다.
+	 */
+	private expectedPaths(
+		spawnDirs: readonly number[]
+	): { points: { x: number; z: number }[]; blocked: boolean }[] {
+		const field = this.ensureFields(this.corePos, true);
+		const n = this.gridN;
+		return spawnDirs.map((dir) => {
+			let x = Math.cos(dir) * DEFENSE.spawnRingRadius;
+			let z = Math.sin(dir) * DEFENSE.spawnRingRadius;
+			const points = [{ x, z }];
+			let ix = this.cellOf(x);
+			let iz = this.cellOf(z);
+			let cur = this.fieldDistAt(field, x, z);
+			if (cur < 0) {
+				// 봉쇄: 코어 방향으로 직선만 표시 (돌파 지점 근사)
+				points.push({ x: x * 0.45, z: z * 0.45 });
+				return { points, blocked: true };
+			}
+			let guard = 0;
+			while (cur > 0 && guard++ < 4000) {
+				let bestIx = ix;
+				let bestIz = iz;
+				let bestD = cur;
+				for (let dz = -1; dz <= 1; dz++) {
+					for (let dx = -1; dx <= 1; dx++) {
+						if (dx === 0 && dz === 0) continue;
+						const nx = ix + dx;
+						const nz = iz + dz;
+						if (nx < 0 || nz < 0 || nx >= n || nz >= n) continue;
+						const nd = field[nz * n + nx];
+						if (nd >= 0 && nd < bestD) {
+							bestD = nd;
+							bestIx = nx;
+							bestIz = nz;
+						}
+					}
+				}
+				if (bestIx === ix && bestIz === iz) break;
+				ix = bestIx;
+				iz = bestIz;
+				cur = bestD;
+				// 방향이 꺾이는 지점만 남겨 폴리라인을 가볍게
+				const cx = this.cellCenter(ix);
+				const cz = this.cellCenter(iz);
+				const last = points[points.length - 1];
+				if (Math.hypot(cx - last.x, cz - last.z) >= DEFENSE.pathGrid.cellSize * 3) {
+					points.push({ x: cx, z: cz });
+				}
+			}
+			points.push({ x: 0, z: 0 });
+			return { points, blocked: false };
+		});
 	}
 
 	private feedback(kind: DefenseFeedback): void {
@@ -272,112 +281,67 @@ export class DefenseSystem {
 		return changed;
 	}
 
-	// ── 건설 / 수리 / 회수 ─────────────────────────────────────────────────────
+	// ── 건설 / 수리 / 회수 (대기 상태 2D 맵 전용 — 호출 측에서 단계 보장) ──────
 
 	/**
-	 * 메카 바로 앞(전방 오프셋)에 설치한다. 위치 선정은 이동으로만 한다.
+	 * 2D 맵에서 탭한 공간에 즉시 설치한다. 좌표는 격자/패드로 스냅된다.
 	 * @returns 성공 여부
 	 */
-	tryBuild(
+	tryBuildAt(
 		kind: DefenseBuildKind,
-		playerPos: THREE.Vector3,
-		facingX: number,
-		facingZ: number,
-		groundYAt: (x: number, z: number) => number,
-		phase: 'prep' | 'wave'
+		x: number,
+		z: number,
+		orientation: DefenseWallOrientation,
+		groundYAt: (x: number, z: number) => number
 	): boolean {
-		// 벽 설치는 준비 단계에서만 — 라운드 중에는 전투에 집중
-		if (kind === 'wall' && phase !== 'prep') {
-			this.feedback('prep-only');
+		const snapped = snapDefensePlacement(kind, x, z, orientation);
+		const reason = validateDefensePlacement(
+			kind,
+			snapped.x,
+			snapped.z,
+			orientation,
+			this.turrets.map((t) => this.turretDesc(t)),
+			this.walls.map((w) => this.wallDesc(w)),
+			this.coins
+		);
+		if (reason) {
+			this.feedback(reason);
 			return false;
 		}
-		if (this.buildCooldown > 0) {
-			this.feedback('cooldown');
-			return false;
-		}
-		const cost = defenseBuildCost(kind);
-		if (this.coins < cost) {
-			this.feedback('insufficient');
-			return false;
-		}
-		const len = Math.hypot(facingX, facingZ) || 1;
-		const fx = facingX / len;
-		const fz = facingZ / len;
-		const offset = kind === 'wall' ? DEFENSE.wallFrontOffset : DEFENSE.buildFrontOffset;
-		const x = playerPos.x + fx * offset;
-		const z = playerPos.z + fz * offset;
-
-		if (Math.hypot(x - this.corePos.x, z - this.corePos.z) < DEFENSE.minCoreBuildDistance) {
-			this.feedback('too-close-core');
-			return false;
-		}
-		if (Math.hypot(x, z) > DEFENSE.maxBuildRadius) {
-			this.feedback('too-far');
-			return false;
-		}
-
 		if (kind === 'wall') {
-			if (this.walls.length >= DEFENSE.maxWalls) {
-				this.feedback('cap');
-				return false;
-			}
-			for (const w of this.walls) {
-				if (Math.hypot(w.position.x - x, w.position.z - z) < DEFENSE.minWallCenterSpacing) {
-					this.feedback('spacing');
-					return false;
-				}
-			}
-			this.walls.push(new DefenseWall(this.scene, x, groundYAt(x, z), z, fx, fz));
+			const wall = new DefenseWall(
+				this.scene,
+				snapped.x,
+				groundYAt(snapped.x, snapped.z),
+				snapped.z,
+				orientation
+			);
+			wall.id = this.nextStructureId++;
+			this.walls.push(wall);
+			this.invalidatePaths();
 		} else {
-			if (this.turrets.length >= DEFENSE.maxTurrets) {
-				this.feedback('cap');
-				return false;
-			}
-			// 패드 위면 패드 중심으로 스냅 + 사거리 보너스. 패드당 1기.
-			const padIdx = this.padAt(x, z);
-			let bx = x;
-			let bz = z;
-			if (padIdx >= 0) {
-				const pad = DEFENSE.pads[padIdx];
-				if (
-					this.turrets.some(
-						(t) => t.onPad && Math.hypot(t.position.x - pad.x, t.position.z - pad.z) < 0.5
-					)
-				) {
-					this.feedback('pad-occupied');
-					return false;
-				}
-				bx = pad.x;
-				bz = pad.z;
-			}
-			for (const t of this.turrets) {
-				if (Math.hypot(t.position.x - bx, t.position.z - bz) < DEFENSE.minTurretSpacing) {
-					this.feedback('spacing');
-					return false;
-				}
-			}
-			const turret = new DefenseTurret(this.scene, kind, bx, groundYAt(bx, bz), bz);
-			if (padIdx >= 0) {
+			const turret = new DefenseTurret(
+				this.scene,
+				kind,
+				snapped.x,
+				groundYAt(snapped.x, snapped.z),
+				snapped.z
+			);
+			turret.id = this.nextStructureId++;
+			if (snapped.padIndex >= 0) {
 				turret.onPad = true;
 				turret.buildVisual();
 				this.refreshPadVisuals();
 			}
 			this.turrets.push(turret);
 		}
-
-		this.coins -= cost;
-		this.buildCooldown = DEFENSE.buildCooldownSec;
-		if (kind === 'wall') this.invalidatePaths();
+		this.coins -= defenseBuildCost(kind);
 		this.feedback('built');
 		return true;
 	}
 
-	/** 코어 수리 — 메카가 코어 근처에 있을 때만 */
-	tryRepair(playerPos: THREE.Vector3): boolean {
-		if (Math.hypot(playerPos.x - this.corePos.x, playerPos.z - this.corePos.z) > DEFENSE.coreRepairRange) {
-			this.feedback('too-far-core');
-			return false;
-		}
+	/** 코어 수리 — 대기 상태 2D 맵에서 코어 선택 후 */
+	tryRepair(): boolean {
 		if (this.coreHp >= DEFENSE.coreMaxHp) {
 			this.feedback('core-full');
 			return false;
@@ -392,103 +356,42 @@ export class DefenseSystem {
 		return true;
 	}
 
-	private refundFor(target: DefenseTurret | DefenseWall, phase: 'prep' | 'wave'): number {
-		const ratio =
-			phase === 'prep' ? DEFENSE.reclaimRefundRatioPrep : DEFENSE.reclaimRefundRatio;
-		const invested = target.investedCoins;
+	private refundFor(target: DefenseTurret | DefenseWall): number {
 		const hpRatio = target instanceof DefenseWall ? target.hpRatio : 1;
-		return Math.floor(invested * ratio * hpRatio);
+		return Math.floor(target.investedCoins * DEFENSE.reclaimRefundRatio * hpRatio);
 	}
 
-	/** 가장 가까운 회수 대상 갱신 + 하이라이트 링. @returns 대상 변경 여부 */
-	updateReclaimTarget(playerPos: THREE.Vector3, groundYAt: (x: number, z: number) => number): boolean {
-		let best: DefenseTurret | DefenseWall | null = null;
-		let bestDist: number = DEFENSE.reclaimRange;
-		for (const t of this.turrets) {
-			const d = Math.hypot(t.position.x - playerPos.x, t.position.z - playerPos.z);
-			if (d < bestDist) {
-				bestDist = d;
-				best = t;
-			}
-		}
-		for (const w of this.walls) {
-			const { distSq } = w.segmentDistSq(playerPos.x, playerPos.z);
-			const d = Math.sqrt(distSq);
-			if (d < bestDist) {
-				bestDist = d;
-				best = w;
-			}
-		}
-		const changed = best !== this.reclaimTarget;
-		this.reclaimTarget = best;
-		if (best) {
-			this.reclaimRing.visible = true;
-			this.reclaimRing.position.set(
-				best.position.x,
-				groundYAt(best.position.x, best.position.z) + 0.1,
-				best.position.z
-			);
-			const s = best instanceof DefenseWall ? 2.1 : 1;
-			this.reclaimRing.scale.set(s, s, 1);
-			if (best instanceof DefenseTurret) {
-				const r = this.effectiveRange(best);
-				this.turretRangeRing.visible = true;
-				this.turretRangeRing.scale.set(r, r, 1);
-				this.turretRangeRing.position.set(
-					best.position.x,
-					groundYAt(best.position.x, best.position.z) + 0.07,
-					best.position.z
-				);
-			} else {
-				this.turretRangeRing.visible = false;
-			}
-		} else {
-			this.reclaimRing.visible = false;
-			this.turretRangeRing.visible = false;
-		}
-		return changed;
+	private findById(id: number): DefenseTurret | DefenseWall | null {
+		return (
+			this.turrets.find((t) => t.id === id) ?? this.walls.find((w) => w.id === id) ?? null
+		);
 	}
 
-	tryReclaim(phase: 'prep' | 'wave'): boolean {
-		const target = this.reclaimTarget;
-		if (target instanceof DefenseWall && phase !== 'prep') {
-			this.feedback('prep-only');
-			return false;
-		}
+	/** 2D 맵에서 선택한 구조물 회수 */
+	tryReclaimById(id: number): boolean {
+		const target = this.findById(id);
 		if (!target) {
-			this.feedback('no-reclaim-target');
+			this.feedback('no-target');
 			return false;
 		}
-		this.coins += this.refundFor(target, phase);
+		this.coins += this.refundFor(target);
 		if (target instanceof DefenseWall) {
 			this.walls = this.walls.filter((w) => w !== target);
+			this.invalidatePaths();
 		} else {
 			this.turrets = this.turrets.filter((t) => t !== target);
+			this.refreshPadVisuals();
 		}
 		target.dispose(this.scene);
-		this.reclaimTarget = null;
-		this.refreshPadVisuals();
-		this.reclaimRing.visible = false;
-		if (target instanceof DefenseWall) this.invalidatePaths();
-		// 회수 직후 즉시 재설치로 무한 재배치하는 것을 막는다
-		this.buildCooldown = Math.max(this.buildCooldown, DEFENSE.buildCooldownSec);
 		this.feedback('reclaimed');
 		return true;
 	}
 
-	/**
-	 * 근처 구조물(벽/타워) 강화 — 설치/회수와 같은 "직접 이동" 원칙.
-	 * 대상은 최근접 구조물(reclaimTarget).
-	 */
-	tryUpgrade(phase: 'prep' | 'wave'): boolean {
-		const target = this.reclaimTarget;
-		// 벽 강화도 설치/제거와 같은 취지로 준비 단계에서만
-		if (target instanceof DefenseWall && phase !== 'prep') {
-			this.feedback('prep-only');
-			return false;
-		}
+	/** 2D 맵에서 선택한 벽/타워 강화 */
+	tryUpgradeById(id: number): boolean {
+		const target = this.findById(id);
 		if (!target) {
-			this.feedback('no-upgrade-target');
+			this.feedback('no-target');
 			return false;
 		}
 		const cost = target.nextUpgradeCost;
@@ -507,10 +410,10 @@ export class DefenseSystem {
 	}
 
 	/** Lv3 타워 진화 — 지상/공중 모드 선택으로 타입 전환 */
-	tryEvolve(mode: 'ground' | 'air'): boolean {
-		const target = this.reclaimTarget;
+	tryEvolveById(id: number, mode: 'ground' | 'air'): boolean {
+		const target = this.findById(id);
 		if (!(target instanceof DefenseTurret) || target.evolved) {
-			this.feedback('no-upgrade-target');
+			this.feedback('no-target');
 			return false;
 		}
 		if (target.level < DEFENSE.turretLevels.length) {
@@ -833,10 +736,6 @@ export class DefenseSystem {
 			if (wall.takeDamage(dps * dt)) {
 				this.walls = this.walls.filter((w) => w !== wall);
 				wall.dispose(this.scene);
-				if (this.reclaimTarget === wall) {
-					this.reclaimTarget = null;
-					this.reclaimRing.visible = false;
-				}
 				// 경로 재계산 — 파괴 즉시 적이 진입한다
 				this.invalidatePaths();
 				changed = true;
@@ -859,36 +758,13 @@ export class DefenseSystem {
 		}
 	}
 
-	update(
-		dt: number,
-		monsters: Monster[],
-		upgrades: PlayerUpgrades,
-		playerPos: THREE.Vector3,
-		facingX: number,
-		facingZ: number,
-		groundYAt: (x: number, z: number) => number
-	): void {
+	/**
+	 * 코어 연출 + 타워 사격. 대기 상태에서는 monsters가 비어 있어
+	 * 타워는 조준만 멈춘 채 대기한다.
+	 */
+	update(dt: number, monsters: Monster[], upgrades: PlayerUpgrades): void {
 		this.lastCardRangeMult = upgrades.turretRangeMult;
-		if (this.buildCooldown > 0) this.buildCooldown = Math.max(0, this.buildCooldown - dt);
 		this.core.update(dt, this.coreHp / DEFENSE.coreMaxHp);
-		this.preview.update(
-			playerPos,
-			facingX,
-			facingZ,
-			groundYAt,
-			this.coins >= DEFENSE.wall.cost
-		);
-		if (this.previewKind && this.previewKind !== 'wall') {
-			const fl = Math.hypot(facingX, facingZ) || 1;
-			const px = playerPos.x + (facingX / fl) * DEFENSE.buildFrontOffset;
-			const pz = playerPos.z + (facingZ / fl) * DEFENSE.buildFrontOffset;
-			const onPad = this.padAt(px, pz) >= 0;
-			this.preview.setRangeRadius(
-				DEFENSE.turrets[this.previewKind].range *
-					this.lastCardRangeMult *
-					(onPad ? DEFENSE.padRangeBonusMult : 1)
-			);
-		}
 
 		for (const t of this.turrets) {
 			const cfg = DEFENSE.turrets[t.kind];
@@ -932,31 +808,19 @@ export class DefenseSystem {
 		}
 	}
 
-	setPreviewVisible(v: boolean): void {
-		this.preview.setVisible(v);
-	}
-
 	dispose(): void {
 		this.core.dispose(this.scene);
 		for (const t of this.turrets) t.dispose(this.scene);
 		for (const w of this.walls) w.dispose(this.scene);
 		this.turrets = [];
 		this.walls = [];
-		this.preview.dispose(this.scene);
 		this.coinDrops.dispose(this.scene);
-		this.scene.remove(this.reclaimRing);
-		this.reclaimRing.geometry.dispose();
-		this.reclaimRingMat.dispose();
 		for (const p of this.padMeshes) {
 			this.scene.remove(p.ring);
 			p.ring.geometry.dispose();
 			p.mat.dispose();
 		}
 		this.padMeshes = [];
-		this.scene.remove(this.turretRangeRing);
-		this.turretRangeRing.geometry.dispose();
-		(this.turretRangeRing.material as THREE.Material).dispose();
-		this.reclaimTarget = null;
 		this.attackWall.clear();
 	}
 }
