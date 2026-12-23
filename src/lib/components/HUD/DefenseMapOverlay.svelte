@@ -34,8 +34,18 @@
 	let zoom = $state(1);
 	let panX = $state(0);
 	let panY = $state(0);
-	let panStart: { px: number; py: number; panX: number; panY: number; moved: boolean } | null =
+	let panStart: { px: number; py: number; panX: number; panY: number; moved: boolean; keep?: boolean } | null =
 		null;
+	// 그림판식 제스처: 두 손가락 핀치 줌/팬, 타워 도구 드래그 팬(탭=배치)
+	let trayCollapsed = $state(false);
+	const activePointers = new Map<number, { x: number; y: number }>();
+	let pinch: {
+		dist: number;
+		zoom: number;
+		anchorX: number;
+		anchorZ: number;
+	} | null = null;
+	let pendingTap: { px: number; py: number; x: number; z: number } | null = null;
 	// 벽 드래그 누적 표시 / 마지막 설치 되돌리기
 	let dragWallCount = $state(0);
 	let dragWallCost = $state(0);
@@ -194,18 +204,40 @@
 		};
 	}
 	function clampPan(): void {
-		// 맵 중심이 뷰포트 영역을 벗어나 패널 아래로 숨지 않게 제한
-		panX = Math.max(-mapRect.w / 2, Math.min(mapRect.w / 2, panX));
-		panY = Math.max(-mapRect.h / 2, Math.min(mapRect.h / 2, panY));
+		// 그림판처럼 자유롭게 이동하되 맵을 화면 밖으로 완전히 잃지 않을 만큼만 제한.
+		// 플로팅 UI가 가린 가장자리 지점도 화면 중앙까지 끌어올 수 있는 범위다.
+		const mx = mapRect.w / 2 + 60;
+		const my = mapRect.h / 2 + 60;
+		panX = Math.max(-mx, Math.min(mx, panX));
+		panY = Math.max(-my, Math.min(my, panY));
 	}
+	const ZOOM_MIN = 0.5;
+	const ZOOM_MAX = 3;
 	function setZoom(next: number): void {
-		zoom = Math.max(1, Math.min(2.6, next));
-		if (zoom === 1) {
-			panX = 0;
-			panY = 0;
-		} else {
-			clampPan();
-		}
+		// 축소(줌 아웃)로 전체 맵을 플로팅 UI 사이 가시 영역에 넣을 수 있게 1 미만 허용
+		zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+		clampPan();
+	}
+	function resetView(): void {
+		zoom = 1;
+		panX = 0;
+		panY = 0;
+	}
+	/** 화면 좌표(맵 뷰포트 기준) 지점을 고정점으로 확대/축소 (휠·핀치 공용) */
+	function zoomAt(sx: number, sy: number, nextZoom: number): void {
+		const t = transform();
+		const wx = (mapRect.x + sx - t.cx) / t.scale;
+		const wz = (mapRect.y + sy - t.cy) / t.scale;
+		zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextZoom));
+		const scale = (Math.min(Math.max(80, mapRect.w), Math.max(80, mapRect.h)) / (WORLD_HALF * 2)) * zoom;
+		panX = mapRect.x + sx - wx * scale - (mapRect.x + mapRect.w / 2);
+		panY = mapRect.y + sy - wz * scale - (mapRect.y + mapRect.h / 2);
+		clampPan();
+	}
+	function onWheel(e: WheelEvent): void {
+		e.preventDefault();
+		const rect = canvas!.getBoundingClientRect();
+		zoomAt(e.clientX - rect.left, e.clientY - rect.top, zoom * Math.exp(-e.deltaY * 0.0012));
 	}
 	/** 캔버스(맵 뷰포트) 기준 화면 좌표 */
 	function toScreen(x: number, z: number): { sx: number; sy: number } {
@@ -426,6 +458,7 @@
 		if (wrap) ro.observe(wrap);
 		if (mapViewport) ro.observe(mapViewport);
 		measure();
+		if (viewW > 10 && viewW <= 900 && viewH > viewW) zoom = 1.2;
 		// 피드백은 맵 위 토스트가 아니라 커맨드 패널 상태 영역에 표시
 		const onFeedback = (...args: unknown[]) => {
 			const kind = (args[0] as { kind: string }).kind;
@@ -586,9 +619,39 @@
 		return true;
 	}
 
+	function startPinch(): void {
+		// 두 손가락이 닿으면 진행 중이던 탭/벽 드래그/팬/구조물 드래그를 취소하고
+		// 그림판처럼 핀치 확대·축소 + 이동으로 전환한다 (건설 도구 선택 중에도 가능)
+		pendingTap = null;
+		draggingWall = false;
+		dragWallCount = 0;
+		dragWallCost = 0;
+		panStart = null;
+		if (dragMove?.active) cancelMove();
+		dragMove = null;
+		hover = null;
+		const pts = [...activePointers.values()];
+		const rect = canvas!.getBoundingClientRect();
+		const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+		const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+		const t = transform();
+		pinch = {
+			dist: Math.max(10, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+			zoom,
+			anchorX: (mapRect.x + midX - t.cx) / t.scale,
+			anchorZ: (mapRect.y + midY - t.cy) / t.scale
+		};
+	}
+
 	function onPointerDown(e: PointerEvent): void {
 		if (!canvas) return;
 		canvas.setPointerCapture(e.pointerId);
+		activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (activePointers.size === 2) {
+			startPinch();
+			return;
+		}
+		if (pinch) return;
 		const w = toWorld(e);
 		// 맵 바깥 클릭: 건설 도구 해제, 이동 중이면 이동 취소+선택 해제
 		if (Math.hypot(w.x, w.z) > DEFENSE.maxBuildRadius && !hitTest(w.x, w.z)) {
@@ -598,6 +661,9 @@
 			} else if (tool !== 'select') {
 				tool = 'select';
 				hover = null;
+			} else {
+				// 선택 도구: 맵 바깥 빈 곳에서도 드래그 팬은 가능하게
+				panStart = { px: e.clientX, py: e.clientY, panX, panY, moved: false };
 			}
 			return;
 		}
@@ -614,32 +680,66 @@
 			// 구조물을 끌면 이동, 그냥 탭하면 선택 (팬은 빈 곳 드래그와 구분)
 			if (hit.type === 'turret' || hit.type === 'wall') {
 				dragMove = { type: hit.type, id: hit.id, px: e.clientX, py: e.clientY, active: false };
+			} else {
+				// 코어 위에서도 드래그 팬 가능 (탭 선택은 유지)
+				panStart = { px: e.clientX, py: e.clientY, panX, panY, moved: false, keep: true };
 			}
 			return;
 		}
 		if (tool === 'select') {
-			// 선택 도구 드래그 = 맵 팬. 탭이면 안내 피드백 (pointerup에서 판정)
+			// 선택 도구 드래그 = 맵 팬 (줌 배율과 무관). 탭이면 안내 (pointerup 판정)
 			panStart = { px: e.clientX, py: e.clientY, panX, panY, moved: false };
 			return;
 		}
 		if (hit) {
 			selected = hit;
+			panStart = { px: e.clientX, py: e.clientY, panX, panY, moved: false, keep: true };
 			return;
 		}
 		selected = null;
-		dragWallCount = 0;
-		dragWallCost = 0;
-		tryBuildAt(w.x, w.z);
 		if (tool === 'wall') {
+			// 벽은 기존 규칙대로 드래그 연속 설치
+			dragWallCount = 0;
+			dragWallCost = 0;
+			tryBuildAt(w.x, w.z);
 			draggingWall = true;
 			const snapped = snapDefensePlacement('wall', w.x, w.z, orientation);
 			lastWallKey = `${snapped.x},${snapped.z}`;
+		} else {
+			// 타워는 짧은 탭에서만 배치하고, 드래그하면 맵 팬으로 전환한다
+			pendingTap = { px: e.clientX, py: e.clientY, x: w.x, z: w.z };
 		}
 	}
 
 	function onPointerMove(e: PointerEvent): void {
+		if (activePointers.has(e.pointerId)) {
+			activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		}
+		if (pinch && activePointers.size >= 2) {
+			const pts = [...activePointers.values()];
+			const rect = canvas!.getBoundingClientRect();
+			const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+			const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+			const dist = Math.max(10, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+			zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, pinch.zoom * (dist / pinch.dist)));
+			const scale =
+				(Math.min(Math.max(80, mapRect.w), Math.max(80, mapRect.h)) / (WORLD_HALF * 2)) * zoom;
+			// 두 손가락 중심 아래 지점이 손가락을 따라오게 (줌+팬 동시)
+			panX = mapRect.x + midX - pinch.anchorX * scale - (mapRect.x + mapRect.w / 2);
+			panY = mapRect.y + midY - pinch.anchorZ * scale - (mapRect.y + mapRect.h / 2);
+			clampPan();
+			return;
+		}
 		const w = toWorld(e);
 		hover = w;
+		if (pendingTap) {
+			if (Math.hypot(e.clientX - pendingTap.px, e.clientY - pendingTap.py) > 12) {
+				// 드래그로 판정: 배치하지 않고 맵 팬 시작
+				panStart = { px: pendingTap.px, py: pendingTap.py, panX, panY, moved: true };
+				pendingTap = null;
+				hover = null;
+			} else return;
+		}
 		if (dragMove && !dragMove.active) {
 			if (Math.hypot(e.clientX - dragMove.px, e.clientY - dragMove.py) > 10) {
 				dragMove.active = true;
@@ -653,10 +753,11 @@
 			const dx = e.clientX - panStart.px;
 			const dy = e.clientY - panStart.py;
 			if (Math.hypot(dx, dy) > 7) panStart.moved = true;
-			if (panStart.moved && zoom > 1) {
+			if (panStart.moved) {
 				panX = panStart.panX + dx;
 				panY = panStart.panY + dy;
 				clampPan();
+				hover = null;
 			}
 			return;
 		}
@@ -670,7 +771,27 @@
 		}
 	}
 
-	function onPointerUp(): void {
+	function endPointer(e: PointerEvent): boolean {
+		activePointers.delete(e.pointerId);
+		if (pinch) {
+			// 핀치 중 손가락을 떼도 배치/선택이 발동하지 않게 전부 뗄 때까지 유지
+			if (activePointers.size === 0) pinch = null;
+			return true;
+		}
+		return false;
+	}
+
+	function onPointerUp(e: PointerEvent): void {
+		if (endPointer(e)) return;
+		if (pendingTap) {
+			// 짧은 탭 = 배치
+			const w = toWorld(e);
+			dragWallCount = 0;
+			dragWallCost = 0;
+			tryBuildAt(w.x, w.z);
+			pendingTap = null;
+			return;
+		}
 		if (dragMove?.active) {
 			// 드래그 드롭: 불가능한 자리면 원래 위치 유지 + 이유 피드백
 			if (!tryDropMove()) cancelMove();
@@ -678,7 +799,7 @@
 			return;
 		}
 		dragMove = null;
-		if (panStart && !panStart.moved) {
+		if (panStart && !panStart.moved && !panStart.keep) {
 			selected = null;
 			// 조용히 아무 일도 안 일어나는 경로 방지 — 항목 선택을 안내
 			EventBus.emit('defense-feedback', { kind: 'pick-tool' });
@@ -690,7 +811,9 @@
 		dragWallCost = 0;
 	}
 
-	function onPointerCancel(): void {
+	function onPointerCancel(e: PointerEvent): void {
+		if (endPointer(e)) return;
+		pendingTap = null;
 		if (dragMove?.active) cancelMove();
 		dragMove = null;
 		panStart = null;
@@ -744,7 +867,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-	class="defense-map"
+	class={['defense-map', { 'tray-collapsed': trayCollapsed }]}
 	bind:this={wrap}
 	onpointermove={(e) => {
 		// 포인터가 맵 뷰포트 밖(패널·상단 바 위)으로 나가면 고스트를 숨긴다
@@ -831,6 +954,7 @@
 			onpointermove={onPointerMove}
 			onpointerup={onPointerUp}
 			onpointercancel={onPointerCancel}
+			onwheel={onWheel}
 			onpointerleave={() => (hover = null)}
 		></canvas>
 		{#if actionBar && !moving}
@@ -937,8 +1061,17 @@
 		{/if}
 	</div>
 
-	<!-- 커맨드 패널: 상태/선택 정보 + 기물 그리드 3열 + 액션 -->
+	<!-- 커맨드 패널: 데스크톱 RTS 프레임 / 모바일 맵 위 플로팅 트레이 -->
 	<div class="defense-command-panel">
+		<button
+			type="button"
+			class="tray-toggle"
+			aria-expanded={!trayCollapsed}
+			onclick={() => (trayCollapsed = !trayCollapsed)}
+		>
+			<span class="tray-toggle-bar" aria-hidden="true"></span>
+			{tr($locale, trayCollapsed ? 'defense.trayExpand' : 'defense.trayCollapse')}
+		</button>
 		<div class="defense-panel-status">
 			{#if feedback}
 				<div class="defense-feedback">{feedback}</div>
@@ -1059,7 +1192,7 @@
 	</div>
 	</div>
 	<!-- 도구 그룹 -->
-	<div class="defense-section">
+	<div class="defense-section defense-section--tools">
 		<div class="defense-section-title">{tr($locale, 'defense.sectionTools')}</div>
 	<div class="defense-palette defense-tools" role="toolbar" aria-label={tr($locale, 'defense.sectionTools')}>
 		<button
@@ -1094,13 +1227,13 @@
 			</div>
 			<div class="defense-panel-col defense-panel-col--side">
 			<!-- 보기 그룹 -->
-			<div class="defense-section">
+			<div class="defense-section defense-section--view">
 				<div class="defense-section-title">{tr($locale, 'defense.sectionView')}</div>
 				<div class="defense-zoom" role="group" aria-label={tr($locale, 'defense.sectionView')}>
 					<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
 					<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
-					{#if zoom > 1}
-						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}><svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 3v5h5" /></svg></button>
+					{#if zoom !== 1 || panX !== 0 || panY !== 0}
+						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={resetView}><svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 3v5h5" /></svg></button>
 					{/if}
 				</div>
 			</div>
@@ -2182,5 +2315,169 @@
 		/* 고정 높이 패널의 빈 공간은 열 간격으로 흡수해 진행 버튼이 바닥에 붙는다 */
 		.defense-panel-main { flex: 1 1 auto; min-height: 0; }
 		.defense-panel-col { justify-content: space-between; }
+	}
+
+	/* ── 모바일(≤900px): 맵 전체 화면 + 플로팅 UI ─────────────────────────────
+	   RTS 프레임으로 맵이 작아지던 문제를 없앤다. 배치 영역은 화면 전체를
+	   차지하고, 정보 칩·건설 트레이는 반투명 패널로 맵 위에 띄운다.
+	   UI가 가린 지점은 핀치 축소/드래그 팬으로 드러내 배치한다. */
+	.tray-toggle { display: none; }
+	@media (max-width: 900px) {
+		.defense-map { display: block; }
+		.defense-map-viewport {
+			position: absolute;
+			inset: 0;
+			z-index: 1;
+			box-shadow: none;
+		}
+		.defense-map-top {
+			position: absolute;
+			z-index: 3;
+			top: calc(env(safe-area-inset-top, 0px) + 6px);
+			left: calc(env(safe-area-inset-left, 0px) + 6px);
+			right: calc(env(safe-area-inset-right, 0px) + 6px);
+			border: 1.5px solid rgba(25, 211, 255, 0.55);
+			border-radius: 16px;
+			padding: 7px 10px 8px;
+			background:
+				repeating-linear-gradient(0deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 4px),
+				linear-gradient(165deg, rgba(18,38,63,0.88), rgba(7,15,28,0.88));
+			backdrop-filter: blur(6px);
+			-webkit-backdrop-filter: blur(6px);
+		}
+		.defense-map-hint { display: none; }
+		.defense-command-panel {
+			position: absolute;
+			z-index: 3;
+			left: calc(env(safe-area-inset-left, 0px) + 6px);
+			right: calc(env(safe-area-inset-right, 0px) + 6px);
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
+			height: auto;
+			max-height: 62dvh;
+			overflow-y: auto;
+			border: 1.5px solid rgba(25, 211, 255, 0.55);
+			border-radius: 18px;
+			padding: 4px 8px 8px;
+			gap: 5px;
+			background:
+				repeating-linear-gradient(0deg, rgba(255,255,255,0.018) 0 1px, transparent 1px 4px),
+				linear-gradient(165deg, rgba(18,38,63,0.9), rgba(7,15,28,0.9));
+			backdrop-filter: blur(6px);
+			-webkit-backdrop-filter: blur(6px);
+		}
+		.tray-toggle {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: 8px;
+			width: 100%;
+			min-height: 28px;
+			border: none;
+			background: transparent;
+			color: rgba(159, 232, 255, 0.9);
+			font-family: var(--g-font);
+			font-size: 0.7rem;
+			font-weight: 900;
+			letter-spacing: 0.14em;
+			cursor: pointer;
+			-webkit-tap-highlight-color: transparent;
+		}
+		.tray-toggle-bar {
+			width: 44px;
+			height: 5px;
+			border-radius: 999px;
+			background: rgba(25, 211, 255, 0.75);
+			box-shadow: 0 0 8px rgba(25, 211, 255, 0.6);
+		}
+		/* 피드백은 트레이 높이를 밀거나 패널 스크롤에 잘리지 않게 상단 아래 토스트로 */
+		.defense-feedback, .defense-drag-cost {
+			position: fixed;
+			top: calc(env(safe-area-inset-top, 0px) + 112px);
+			left: 50%;
+			transform: translateX(-50%);
+			white-space: nowrap;
+			z-index: 5;
+		}
+		.defense-section-title { display: none; }
+		.defense-section { padding: 6px; }
+		.select-action-hint { display: none; }
+		.defense-select-panel { padding: 5px 10px 7px; }
+		.select-head { margin-bottom: 0; }
+		/* 접으면 건설/도구/보기만 숨기고 진행(라운드 시작)은 남긴다 */
+		.defense-map.tray-collapsed .defense-section--build,
+		.defense-map.tray-collapsed .defense-section--tools {
+			display: none;
+		}
+	}
+	/* 폰 세로: 하단 건설 트레이 (건설 1줄 + 도구/보기/진행 1줄) */
+	@media (max-width: 900px) and (orientation: portrait) {
+		.defense-command-panel { overflow: visible; max-height: none; }
+		.defense-map-stats .g-chip:nth-child(3) { display: none; }
+		.defense-panel-main {
+			flex-wrap: wrap;
+			justify-content: stretch;
+			gap: 6px;
+		}
+		.defense-panel-col { display: contents; }
+		.defense-section--build { flex: 1 1 100%; order: 1; }
+		.defense-section--tools { order: 2; }
+		.defense-section--progress { flex: 1 1 150px; order: 4; position: static; }
+		/* 줌 버튼은 트레이 위 우측에 세로로 띄워 트레이 높이를 줄인다 */
+		.defense-section--view {
+			position: absolute;
+			right: 0;
+			bottom: calc(100% + 10px);
+			order: 3;
+			padding: 6px;
+			border-radius: 16px;
+			background: linear-gradient(165deg, rgba(18,38,63,0.9), rgba(7,15,28,0.9));
+			border: 1.5px solid rgba(25, 211, 255, 0.55);
+		}
+		.defense-section--view .defense-zoom { flex-direction: row; }
+		.defense-section--progress {
+			flex-direction: row;
+			align-items: stretch;
+		}
+		.defense-section--progress .defense-mode-btn { width: auto; flex: 0 1 auto; }
+		.defense-section--progress .defense-start-btn { width: auto; flex: 1 1 auto; min-height: 48px; }
+		.defense-palette {
+			display: flex;
+			overflow: visible;
+			gap: 6px;
+		}
+		.defense-palette .palette-btn { flex: 1 1 0; min-height: 58px; }
+		.defense-tools .palette-btn { flex: 0 0 54px; min-height: 48px; }
+		.defense-guide-hint { text-align: center; }
+	}
+	/* 폰 가로: 우측 플로팅 패널, 맵은 전체 화면 뒤에 깔린다 */
+	@media (max-width: 900px) and (orientation: landscape) {
+		.defense-map-top {
+			right: calc(env(safe-area-inset-right, 0px) + 238px);
+		}
+		.defense-map-top-row.sub { display: none; }
+		.defense-map-top { padding: 5px 10px 6px; }
+		.defense-map-title { flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+		.defense-command-panel {
+			left: auto;
+			top: calc(env(safe-area-inset-top, 0px) + 6px);
+			width: 224px;
+			min-width: 224px;
+			max-width: 224px;
+			max-height: none;
+		}
+		.defense-panel-main { flex-direction: column; gap: 6px; }
+		.defense-palette { grid-template-columns: repeat(3, 58px); justify-content: center; }
+		.defense-section--progress { position: sticky; bottom: 0; }
+		.tray-toggle {
+			position: sticky;
+			top: 0;
+			z-index: 2;
+			background: linear-gradient(180deg, rgba(18,38,63,0.97), rgba(10,22,40,0.97));
+			border-radius: 12px;
+		}
+		.defense-feedback, .defense-drag-cost {
+			top: calc(env(safe-area-inset-top, 0px) + 66px);
+			left: calc((100% - 238px) / 2);
+		}
 	}
 </style>

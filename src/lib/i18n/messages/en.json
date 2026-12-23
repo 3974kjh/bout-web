@@ -390,7 +390,7 @@
 		"rotateWall": "Rotate Wall",
 		"padBonus": "Pad range +25%",
 		"overtime": "Pressure rising!",
-		"hintMap": "Pick an item on the right and tap the map to build instantly. Drag to lay walls. Tap a structure to upgrade/move/reclaim, or drag it to move it.",
+		"hintMap": "Pick an item and tap the map to build instantly. Drag to lay walls; pinch with two fingers to zoom and pan. Tap a structure to upgrade/move/reclaim, or drag it to move it.",
 		"fbWaitingOnly": "You can only build/change while waiting for the round",
 		"fbNoTarget": "No structure selected",
 		"fbPickTool": "Pick a build item on the right first",
@@ -415,6 +415,8 @@
 		"moveFreeShort": "Free",
 		"evolveAirShort": "Air Evo",
 		"evolveGroundShort": "Gnd Evo",
+		"trayCollapse": "Hide build menu",
+		"trayExpand": "Show build menu",
 		"repairShort": "Repair"
 	}
 }
