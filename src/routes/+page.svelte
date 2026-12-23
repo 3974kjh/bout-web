@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
 	import AudioSettingsModal from '$lib/components/AudioSettingsModal.svelte';
 	import GameGuideModal from '$lib/components/GameGuideModal.svelte';
 	import InputSettingsModal from '$lib/components/InputSettingsModal.svelte';
@@ -34,18 +33,6 @@
 	let gameGuideOpen = $state(false);
 	let inputSettingsOpen = $state(false);
 
-	onMount(() => {
-		const html = document.documentElement;
-		const body = document.body;
-		const prevHtml = html.style.overflow;
-		const prevBody = body.style.overflow;
-		html.style.overflow = 'hidden';
-		body.style.overflow = 'hidden';
-		return () => {
-			html.style.overflow = prevHtml;
-			body.style.overflow = prevBody;
-		};
-	});
 </script>
 
 <svelte:window
@@ -64,10 +51,6 @@
 	<div class="bg-vignette" aria-hidden="true"></div>
 	<div class="bg-glow" aria-hidden="true"></div>
 	<div class="bg-threat" aria-hidden="true"></div>
-	<div class="frame-corners frame-corners--tl" aria-hidden="true"></div>
-	<div class="frame-corners frame-corners--tr" aria-hidden="true"></div>
-	<div class="frame-corners frame-corners--bl" aria-hidden="true"></div>
-	<div class="frame-corners frame-corners--br" aria-hidden="true"></div>
 
 	<section class="hero">
 		<div class="hero-inner">
@@ -134,19 +117,6 @@
 			</div>
 		</div>
 
-		<div class="hud-hint" aria-hidden="true">
-			<div class="fake-bar">
-				<span class="fake-dash"></span>
-				<span class="fake-lv">Lv</span>
-				<span class="fake-hp"></span>
-			</div>
-			<div class="fake-radar">
-				<span class="fake-radar__sweep"></span>
-				<span class="fake-radar__blip"></span>
-				<span class="fake-radar__blip fake-radar__blip--2"></span>
-			</div>
-			<p class="hint-caption">{tr($locale, 'home.hintCaption')}</p>
-		</div>
 	</section>
 
 	<footer class="foot">
@@ -330,10 +300,7 @@
 		position: relative;
 		box-sizing: border-box;
 		width: 100%;
-		height: 100dvh;
-		max-height: 100dvh;
-		min-height: 0;
-		overflow: hidden;
+		min-height: 100dvh;
 		overflow-x: hidden;
 		display: flex;
 		flex-direction: column;
@@ -413,50 +380,10 @@
 		background: radial-gradient(ellipse 80% 40% at 50% 0%, rgba(255, 60, 20, 0.1), transparent 62%);
 	}
 
-	.frame-corners {
-		position: absolute;
-		width: min(72px, 18vw);
-		height: min(72px, 18vw);
-		pointer-events: none;
-		z-index: 2;
-		border: 2px solid rgba(0, 220, 255, 0.35);
-		opacity: 0.75;
-		box-shadow: 0 0 18px rgba(0, 180, 255, 0.15);
-	}
-	.frame-corners--tl {
-		top: clamp(0.75rem, 3vw, 1.5rem);
-		left: clamp(0.75rem, 3vw, 1.5rem);
-		border-right: none;
-		border-bottom: none;
-		border-radius: 4px 0 0 0;
-	}
-	.frame-corners--tr {
-		top: clamp(0.75rem, 3vw, 1.5rem);
-		right: clamp(0.75rem, 3vw, 1.5rem);
-		border-left: none;
-		border-bottom: none;
-		border-radius: 0 4px 0 0;
-	}
-	.frame-corners--bl {
-		bottom: clamp(0.75rem, 3vw, 1.5rem);
-		left: clamp(0.75rem, 3vw, 1.5rem);
-		border-right: none;
-		border-top: none;
-		border-radius: 0 0 0 4px;
-	}
-	.frame-corners--br {
-		bottom: clamp(0.75rem, 3vw, 1.5rem);
-		right: clamp(0.75rem, 3vw, 1.5rem);
-		border-left: none;
-		border-top: none;
-		border-radius: 0 0 4px 0;
-	}
 
 	@media (prefers-reduced-motion: reduce) {
 		.survival-strip__pulse,
-		.survival-strip__dot,
-		.fake-radar__sweep,
-		.fake-radar__blip--2 {
+		.survival-strip__dot {
 			animation: none;
 		}
 		.cta::before {
@@ -539,8 +466,7 @@
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		min-height: 0;
-		flex: 0 1 auto;
+		flex-shrink: 0;
 	}
 
 	.hero-inner {
@@ -958,121 +884,6 @@
 		text-transform: uppercase;
 	}
 
-	.hud-hint {
-		margin-top: clamp(0.75rem, 2.5vh, 1.5rem);
-		padding-top: clamp(0.5rem, 1.5vh, 1rem);
-		border-top: 1px solid rgba(0, 200, 255, 0.12);
-	}
-
-	.fake-bar {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		margin: 0 auto;
-		max-width: 200px;
-		padding: 4px 6px;
-		border-radius: 4px;
-		background: rgba(0, 12, 28, 0.85);
-		border: 1px solid rgba(0, 200, 255, 0.25);
-		box-shadow: 0 0 16px rgba(0, 120, 200, 0.15);
-	}
-
-	.fake-dash {
-		width: 18px;
-		height: 14px;
-		border-radius: 2px;
-		border: 1px solid rgba(0, 200, 255, 0.5);
-		background: conic-gradient(from -90deg, #00eeff 0 65%, rgba(0, 80, 120, 0.4) 65% 100%);
-	}
-
-	.fake-lv {
-		width: 22px;
-		height: 14px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		font-size: 7px;
-		font-weight: 800;
-		color: #00eeff;
-		border: 1px solid #00ccff;
-		border-radius: 2px;
-		background: rgba(0, 30, 60, 0.9);
-	}
-
-	.fake-hp {
-		flex: 1;
-		height: 10px;
-		border-radius: 2px;
-		background: linear-gradient(90deg, #33dd66 0%, #33dd66 62%, rgba(0, 0, 0, 0.5) 62%);
-		border: 1px solid rgba(0, 200, 255, 0.35);
-	}
-
-	.fake-radar {
-		position: relative;
-		margin: 0.65rem auto 0;
-		width: 56px;
-		height: 56px;
-		border-radius: 50%;
-		border: 1px solid rgba(0, 200, 255, 0.35);
-		background: radial-gradient(circle, rgba(0, 40, 80, 0.5) 0%, rgba(0, 10, 24, 0.95) 70%);
-		box-shadow: inset 0 0 12px rgba(0, 180, 255, 0.12);
-		overflow: hidden;
-	}
-	.fake-radar__sweep {
-		position: absolute;
-		inset: 4px;
-		border-radius: 50%;
-		background: conic-gradient(
-			from 0deg,
-			transparent 0 340deg,
-			rgba(0, 255, 200, 0.35) 350deg,
-			transparent 360deg
-		);
-		animation: radar-spin 3.2s linear infinite;
-	}
-	@keyframes radar-spin {
-		from {
-			transform: rotate(0deg);
-		}
-		to {
-			transform: rotate(360deg);
-		}
-	}
-	.fake-radar__blip {
-		position: absolute;
-		top: 38%;
-		left: 58%;
-		width: 4px;
-		height: 4px;
-		border-radius: 50%;
-		background: #ff6644;
-		box-shadow: 0 0 6px #ff2200;
-	}
-	.fake-radar__blip--2 {
-		top: 62%;
-		left: 32%;
-		background: #44aaff;
-		box-shadow: 0 0 6px #0088ff;
-		animation: blip-flicker 1.4s ease-in-out infinite;
-	}
-	@keyframes blip-flicker {
-		0%,
-		100% {
-			opacity: 1;
-		}
-		50% {
-			opacity: 0.4;
-		}
-	}
-
-	.hint-caption {
-		margin: 0.5rem 0 0;
-		font-size: 0.62rem;
-		color: rgba(150, 180, 200, 0.55);
-		letter-spacing: 0.04em;
-	}
-
 	.controls {
 		position: relative;
 		z-index: 1;
@@ -1211,9 +1022,6 @@
 			padding: calc(env(safe-area-inset-top, 0px) + 1rem) 1rem
 				calc(env(safe-area-inset-bottom, 0px) + 1.25rem);
 		}
-		.frame-corners {
-			display: none;
-		}
 		.title {
 			font-size: clamp(2.2rem, 14vw, 3.2rem);
 		}
@@ -1225,9 +1033,6 @@
 		.btn-rank {
 			min-height: 52px;
 		}
-		.hud-hint {
-			display: none;
-		}
 	}
 
 	/* 가로 모드 폰처럼 높이가 낮은 화면 */
@@ -1238,9 +1043,6 @@
 			min-height: 100dvh;
 			overflow-y: auto;
 			justify-content: flex-start;
-		}
-		.hud-hint {
-			display: none;
 		}
 	}
 
