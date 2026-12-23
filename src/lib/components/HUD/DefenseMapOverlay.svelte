@@ -621,8 +621,8 @@
 		EventBus.emit('defense-start-round');
 	}
 
+	// 건설 그룹 항목 (선택·회전·되돌리기는 도구 그룹으로 분리)
 	const palette: { tool: Tool; label: string; cls: string }[] = [
-		{ tool: 'select', label: 'defense.toolSelect', cls: 'select' },
 		{ tool: 'ground', label: 'defense.buildGround', cls: 'ground' },
 		{ tool: 'antiair', label: 'defense.buildAntiair', cls: 'antiair' },
 		{ tool: 'hybrid', label: 'defense.buildHybrid', cls: 'hybrid' },
@@ -732,8 +732,10 @@
 					<button type="button" class="g-btn g-btn--danger" onclick={cancelMove}>{tr($locale, 'defense.moveCancel')}</button>
 				</div>
 			{/if}
-	<!-- 선택 정보 구역 -->
+	<!-- 선택 정보 그룹 -->
 	{#if !moving && (selectedTurret || selectedWall || selected?.type === 'core')}
+		<div class="defense-section defense-section--select">
+			<div class="defense-section-title">{tr($locale, 'defense.sectionSelect')}</div>
 		<div class="defense-select-panel">
 			<div class="select-head">
 				{#if selected?.type === 'core'}
@@ -868,11 +870,20 @@
 				{/if}
 			</div>
 		</div>
+		</div>
+	{:else if !moving}
+		<div class="defense-section defense-section--select defense-select-none">
+			<div class="defense-section-title">{tr($locale, 'defense.sectionSelect')}</div>
+			<p>{tr($locale, 'defense.selectNone')}</p>
+		</div>
 	{/if}
 		</div>
 		<div class="defense-panel-main">
-	<!-- 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
-	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.mapInstall')}>
+			<div class="defense-panel-col">
+	<!-- 건설 그룹: 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
+	<div class="defense-section">
+		<div class="defense-section-title">{tr($locale, 'defense.sectionBuild')}</div>
+	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.sectionBuild')}>
 		{#each palette as item (item.tool)}
 			<button
 				type="button"
@@ -903,6 +914,20 @@
 				{/if}
 			</button>
 		{/each}
+	</div>
+	</div>
+	<!-- 도구 그룹 -->
+	<div class="defense-section">
+		<div class="defense-section-title">{tr($locale, 'defense.sectionTools')}</div>
+	<div class="defense-palette defense-tools" role="toolbar" aria-label={tr($locale, 'defense.sectionTools')}>
+		<button
+			type="button"
+			class={['palette-btn', 'select', { active: tool === 'select' }]}
+			onclick={() => { cancelMove(); tool = 'select'; }}
+		>
+			<span class="palette-cursor" aria-hidden="true"></span>
+			<span class="palette-label">{tr($locale, 'defense.toolSelect')}</span>
+		</button>
 		<button type="button" class="palette-btn rotate" onclick={rotate}>
 			<span class="palette-glyph" aria-hidden="true">⟳</span>
 			<span class="palette-label">{tr($locale, 'defense.rotateWall')}</span>
@@ -927,14 +952,23 @@
 			<span class="palette-label">{tr($locale, 'defense.undoBuild')}</span>
 		</button>
 	</div>
-			<div class="defense-panel-actions">
-				<div class="defense-zoom" role="group" aria-label="Zoom">
+	</div>
+			</div>
+			<div class="defense-panel-col defense-panel-col--side">
+			<!-- 보기 그룹 -->
+			<div class="defense-section">
+				<div class="defense-section-title">{tr($locale, 'defense.sectionView')}</div>
+				<div class="defense-zoom" role="group" aria-label={tr($locale, 'defense.sectionView')}>
 					<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
 					<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
 					{#if zoom > 1}
 						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}>⟲</button>
 					{/if}
 				</div>
+			</div>
+			<!-- 진행 그룹: 가장 아래, 라운드 시작이 가장 눈에 띄게 -->
+			<div class="defense-section defense-section--progress">
+				<div class="defense-section-title">{tr($locale, 'defense.sectionProgress')}</div>
 		<button
 			type="button"
 			class="g-btn g-btn--secondary defense-mode-btn"
@@ -949,6 +983,7 @@
 			<span class="g-play-ic" aria-hidden="true"></span>
 			{tr($locale, 'defense.startRound', { wave: defense.wave })}
 		</button>
+			</div>
 			</div>
 		</div>
 	</div>
@@ -1395,15 +1430,7 @@
 		color: var(--g-ink);
 	}
 
-	/* ── 액션 구역: 줌 + 맵 진입 + 라운드 시작 ── */
-	.defense-panel-actions {
-		display: flex;
-		flex-direction: column;
-		align-items: stretch;
-		justify-content: center;
-		gap: 9px;
-		min-width: 132px;
-	}
+	/* ── 보기 그룹: 줌 ── */
 	.defense-zoom {
 		display: flex;
 		gap: 7px;
@@ -1449,10 +1476,6 @@
 			flex-direction: column;
 			align-items: center;
 		}
-		.defense-panel-actions {
-			width: 100%;
-			max-width: 196px;
-		}
 	}
 
 	/* ── 좁은 세로 화면: 카드 축소로 3열 유지, 상단 바 압축 ── */
@@ -1485,9 +1508,6 @@
 		.defense-panel-main {
 			gap: 10px;
 		}
-		.defense-panel-actions {
-			min-width: 118px;
-		}
 		.defense-start-btn {
 			padding: 13px 18px;
 			font-size: 1rem;
@@ -1518,6 +1538,92 @@
 		}
 		.select-actions .select-main {
 			min-height: 44px;
+		}
+	}
+
+	/* ── 기능 그룹 섹션: 건설/도구/선택 정보/보기/진행 ── */
+	.defense-section {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 10px 10px;
+		background: rgba(4, 12, 22, 0.45);
+		border: 1px solid var(--g-line-soft);
+		border-radius: var(--g-radius-sm);
+	}
+	.defense-section-title {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 0.68rem;
+		font-weight: 900;
+		letter-spacing: 0.18em;
+		color: rgba(140, 220, 255, 0.85);
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
+	.defense-section-title::after {
+		content: '';
+		flex: 1 1 auto;
+		height: 1px;
+		background: linear-gradient(90deg, var(--g-line-soft), transparent);
+	}
+	.defense-panel-col {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		min-width: 0;
+	}
+	.defense-panel-col--side {
+		justify-content: flex-start;
+	}
+	.defense-tools .palette-btn {
+		min-height: 56px;
+	}
+	.defense-select-none p {
+		margin: 0;
+		font-size: 0.74rem;
+		font-weight: 600;
+		line-height: 1.4;
+		color: rgba(196, 224, 245, 0.55);
+	}
+	.defense-section--progress {
+		gap: 8px;
+	}
+	.defense-section--progress .defense-mode-btn,
+	.defense-section--progress .defense-start-btn {
+		width: 100%;
+	}
+	.defense-section--progress .defense-start-btn {
+		min-height: 56px;
+		font-size: 1.05rem;
+	}
+	/* 가로(우측 패널): 섹션을 세로로 쌓고 패널 안에서 스크롤 */
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-panel-main {
+			flex-direction: column;
+			align-items: stretch;
+			justify-content: flex-start;
+			gap: 8px;
+		}
+		.defense-palette {
+			justify-content: center;
+		}
+		.defense-zoom {
+			justify-content: center;
+		}
+	}
+	/* 세로(하단 패널): 왼쪽 건설·도구 / 오른쪽 보기·진행 두 열, 선택 안내는 숨김 */
+	@media (orientation: portrait), (max-width: 639px) {
+		.defense-select-none {
+			display: none;
+		}
+		.defense-panel-col--side {
+			flex: 1 1 auto;
+			min-width: 132px;
+		}
+		.defense-section {
+			padding: 7px 8px 8px;
 		}
 	}
 </style>

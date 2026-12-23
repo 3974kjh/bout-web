@@ -402,6 +402,12 @@
 		"moveHint": "Moving — tap a destination (free)",
 		"moveCancel": "Cancel",
 		"moveFree": "Move (free)",
-		"fbMoved": "Moved"
+		"fbMoved": "Moved",
+		"sectionBuild": "Build",
+		"sectionTools": "Tools",
+		"sectionSelect": "Selection",
+		"sectionView": "View",
+		"sectionProgress": "Progress",
+		"selectNone": "Select a structure on the map to see its info and actions"
 	}
 }
