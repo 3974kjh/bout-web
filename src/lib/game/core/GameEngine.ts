@@ -2598,6 +2598,9 @@ export class GameEngine {
 
 		// 일시정지·카드 모달 중에는 스케일을 조절하지 않는다 (EMA만 수렴시켜 재개 시 튀지 않게).
 		if (this.isGameOver || this.isLevelUpPaused || this.isEscapePaused) return;
+		// 설치(탑다운) 모드도 조절하지 않는다. 정적인 화면에서 캔버스 리사이즈가
+		// 반복되면 얇은 가이드 링이 깜빡이는 것처럼 보인다.
+		if (this.defense && this.defensePhase === 'waiting' && this.defenseView === 'map') return;
 
 		this.dynResCooldownMs -= this.frameMsEma;
 		if (this.dynResCooldownMs > 0) return;

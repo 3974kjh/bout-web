@@ -81,10 +81,12 @@ export class DefenseSystem {
 				transparent: true,
 				opacity: 0.5,
 				side: THREE.DoubleSide,
-				depthWrite: false
+				depthWrite: false,
+				// 정적 오버레이 링 — 지형에 가려 구간이 끊겨 보이지 않게
+				depthTest: false
 			});
 			const ring = new THREE.Mesh(
-				new THREE.RingGeometry(DEFENSE.padRadius - 0.28, DEFENSE.padRadius, 36),
+				new THREE.RingGeometry(DEFENSE.padRadius - 0.36, DEFENSE.padRadius, 36),
 				mat
 			);
 			ring.rotation.x = -Math.PI / 2;
@@ -617,6 +619,9 @@ export class DefenseSystem {
 			new THREE.RingGeometry(inner, outer, 48),
 			this.flatMat(color, opacity)
 		);
+		// 가이드 링은 오버레이라 지형/건물에 가려 구간이 끊겨 보이지 않게
+		// 깊이 검사를 끈다 (끊긴 구간이 깜빡임처럼 보이는 것 방지).
+		(mesh.material as THREE.MeshBasicMaterial).depthTest = false;
 		mesh.rotation.x = -Math.PI / 2;
 		mesh.position.set(x, y, z);
 		mesh.renderOrder = 6;
@@ -717,8 +722,8 @@ export class DefenseSystem {
 			add(lines);
 		}
 		// 건설 가능 반경 / 스폰 링
-		add(this.flatRing(0, 0, DEFENSE.maxBuildRadius - 0.18, DEFENSE.maxBuildRadius, 0.08, 0x78dcff, 0.4));
-		add(this.flatRing(0, 0, DEFENSE.spawnRingRadius - 0.18, DEFENSE.spawnRingRadius, 0.08, 0xff5a5a, 0.35));
+		add(this.flatRing(0, 0, DEFENSE.maxBuildRadius - 0.32, DEFENSE.maxBuildRadius, 0.08, 0x78dcff, 0.45));
+		add(this.flatRing(0, 0, DEFENSE.spawnRingRadius - 0.32, DEFENSE.spawnRingRadius, 0.08, 0xff5a5a, 0.4));
 
 		// 비행 적 경로: 벽 무시 직선 레이저 (보라) + 펄스
 		if (flyingCount > 0) {
@@ -781,8 +786,10 @@ export class DefenseSystem {
 			const t = this.turrets.find((x) => x.id === sel.id);
 			if (t) {
 				const range = this.effectiveRange(t);
-				add(this.flatRing(t.position.x, t.position.z, range - 0.22, range, 0.12, 0xffd34d, 0.65));
-				add(this.flatRing(t.position.x, t.position.z, 2.3, 2.8, 0.16, 0xffd34d, 0.95));
+				// 사거리 링은 정적 표시. 얇으면 모바일 동적 해상도 변화에
+				// 앨리어싱으로 깜빡여 보여 두께와 불투명도를 올린다.
+				add(this.flatRing(t.position.x, t.position.z, range - 0.42, range, 0.12, 0xffd34d, 0.85));
+				add(this.flatRing(t.position.x, t.position.z, 2.2, 2.85, 0.16, 0xffd34d, 0.95));
 			}
 		} else if (sel?.type === 'wall') {
 			const w = this.walls.find((x) => x.id === sel.id);
@@ -824,16 +831,11 @@ export class DefenseSystem {
 		if (total < 4) return;
 		for (let k = 0; k < count; k++) {
 			const group = new THREE.Group();
-			const head = this.flatTriangle(0, 0, 0, 2.3, 0, 0xffffff, 0.95);
+			// 펄스는 화살촉만 쓴다. 원형 글로우 디스크를 함께 흘리면
+			// 원형 애니메이션이 반복되는 것처럼 보여 제거했다.
+			const head = this.flatTriangle(0, 0, 0, 2.3, 0, color, 0.95);
 			(head.material as THREE.MeshBasicMaterial).blending = THREE.AdditiveBlending;
-			const glowDisc = new THREE.Mesh(
-				new THREE.CircleGeometry(2.1, 24),
-				this.flatMat(color, 0.4, true)
-			);
-			glowDisc.rotation.x = -Math.PI / 2;
-			glowDisc.position.y = -0.03;
-			glowDisc.renderOrder = 7;
-			group.add(glowDisc, head);
+			group.add(head);
 			group.position.y = 0.22;
 			parent.add(group);
 			target.push({

@@ -44,6 +44,15 @@ const MAT = {
 		side: THREE.DoubleSide,
 		depthWrite: false
 	}),
+	// 진화 타워 링 전용 — 코어 링과 머티리얼을 공유하면 코어 상태 변화가
+	// 타워 링까지 번지므로 분리한다. 정적 표시(깜빡임 없음).
+	evolvedRing: new THREE.MeshBasicMaterial({
+		color: 0x00d5ff,
+		transparent: true,
+		opacity: 0.55,
+		side: THREE.DoubleSide,
+		depthWrite: false
+	}),
 	turretBase: new THREE.MeshStandardMaterial({ color: 0x33404f, roughness: 0.5, metalness: 0.8 }),
 	groundHead: new THREE.MeshStandardMaterial({
 		color: 0xb5502a,
@@ -108,9 +117,17 @@ export class ReactorCore {
 		this.t += dt;
 		this.orb.position.y = 6.4 + Math.sin(this.t * 1.8) * 0.22;
 		this.orb.rotation.y += dt * 0.9;
-		// 체력이 낮을수록 맥동이 빨라져 위험을 알린다
-		const pulse = 0.4 + 0.25 * Math.sin(this.t * (hpRatio < 0.3 ? 9 : 3));
-		(this.ring.material as THREE.MeshBasicMaterial).opacity = pulse;
+		// 코어 링은 정적 표시다. opacity 펄스(sin)로 깜빡이면 설치 모드에서
+		// 원형 애니메이션이 반복되는 것처럼 보이므로 쓰지 않는다.
+		// 위험(체력 30% 미만)은 깜빡임 대신 정적인 붉은 색으로 알린다.
+		const mat = this.ring.material as THREE.MeshBasicMaterial;
+		if (hpRatio < 0.3) {
+			mat.color.setHex(0xff4444);
+			mat.opacity = 0.85;
+		} else {
+			mat.color.setHex(0x00d5ff);
+			mat.opacity = 0.55;
+		}
 	}
 
 	dispose(scene: THREE.Scene): void {
@@ -192,7 +209,7 @@ export class DefenseTurret {
 			this.group.add(padRing);
 		}
 		if (this.evolved) {
-			const ring = new THREE.Mesh(GEO.previewTurret, MAT.coreRing);
+			const ring = new THREE.Mesh(GEO.previewTurret, MAT.evolvedRing);
 			ring.rotation.x = -Math.PI / 2;
 			ring.position.y = 0.08;
 			ring.scale.setScalar(1.5);
