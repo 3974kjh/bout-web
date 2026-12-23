@@ -18,6 +18,7 @@
 	import HudEvoMiniPreview from '$lib/components/HUD/HudEvoMiniPreview.svelte';
 	import TouchControls from '$lib/components/HUD/TouchControls.svelte';
 	import DefenseMapOverlay from '$lib/components/HUD/DefenseMapOverlay.svelte';
+	import './game-ui.css';
 	import { locale, translate as tr, numberLocaleTag } from '$lib/i18n';
 	import type { MechBase } from '$lib/domain/types';
 	import type { DefenseHudState } from '$lib/game/constants/DefenseConfig';
@@ -681,7 +682,7 @@
 	});
 </script>
 
-<div class="hud">
+<div class={['hud', { defense: isDefense }]}>
 	<!-- ── HP 위험 비넷 (HP 30% 이하) ─────────────────────────────────────── -->
 	{#if hpPct < 30}
 		<div class="danger-vignette" style="opacity:{(1 - hpPct / 30) * 0.75};"></div>
@@ -704,6 +705,12 @@
 							<span class="evo-hp-cur">{hp}</span>
 							<span class="evo-hp-sep">/</span>
 							<span class="evo-hp-max">{maxHp}</span>
+						</div>
+						<div class="g-bar evo-hp-bar" aria-hidden="true">
+							<div
+								class={['g-bar-fill', 'hp', { low: hpPct < 30 }]}
+								style="width:{Math.max(0, Math.min(100, hpPct))}%;"
+							></div>
 						</div>
 					</div>
 					<div class="evo-wrap">
@@ -801,6 +808,7 @@
 	<TouchControls
 		visible={!pauseOpen && !showCards && !gameOver && !defenseMapView}
 		onPause={togglePause}
+		defense={isDefense}
 	/>
 
 	<!-- ── 코어 디펜스: 대기 상태 2D 맵 설치 모드 ─────────────────────────── -->
@@ -810,12 +818,21 @@
 
 	<!-- ── 코어 디펜스 패널 (라운드 중 / 맵 진입 모드) ─────────────────────── -->
 	{#if isDefense && defenseState && !defenseMapView}
-		<div class="defense-top">
+		<div class="defense-top g-panel">
 			<div class="defense-core-row">
-				<span class="defense-core-label">{tr($locale, 'defense.core')}</span>
-				<div class="defense-core-bar">
+				<span class="defense-core-label">
+					<i class="g-core-ic"></i>{tr($locale, 'defense.core')}
+				</span>
+				<div class="g-bar defense-core-bar">
 					<div
-						class="defense-core-fill"
+						class={[
+							'g-bar-fill',
+							{
+								low:
+									defenseState.coreMaxHp > 0 &&
+									defenseState.coreHp / defenseState.coreMaxHp < 0.3
+							}
+						]}
 						style="width:{Math.max(
 							0,
 							Math.min(100, (defenseState.coreHp / defenseState.coreMaxHp) * 100)
@@ -823,20 +840,21 @@
 					></div>
 				</div>
 				<span class="defense-core-hp">{defenseState.coreHp}/{defenseState.coreMaxHp}</span>
-				<span class="defense-coins">● {defenseState.coins}</span>
+				<span class="g-chip">
+					<i class="g-coin-ic"></i><span class="g-num">{defenseState.coins}</span>
+				</span>
 				<span
-					class={[
-						'defense-elapsed',
-						{ over: defenseState.elapsedSec > defenseState.targetRunSec }
-					]}
+					class={['g-chip', { over: defenseState.elapsedSec > defenseState.targetRunSec }]}
 				>
-					{formatDefenseTime(defenseState.elapsedSec)} / {formatDefenseTime(
-						defenseState.targetRunSec
-					)}
+					<i class="g-clock-ic"></i><span class="g-num">
+						{formatDefenseTime(defenseState.elapsedSec)} / {formatDefenseTime(
+							defenseState.targetRunSec
+						)}
+					</span>
 				</span>
 			</div>
 			<div class="defense-wave-row">
-				<span>
+				<span class="defense-wave-badge">
 					{tr($locale, 'defense.wave', {
 						wave: defenseState.wave,
 						final: defenseState.finalWave
@@ -844,7 +862,7 @@
 				</span>
 				{#if defenseState.phase === 'waiting'}
 					<span class="defense-prep">{tr($locale, 'defense.waiting')}</span>
-					<span>
+					<span class="defense-wave-info">
 						{tr($locale, 'defense.prepNext', {
 							count: defenseState.enemyCount,
 							flying: defenseState.flyingCount
@@ -855,7 +873,9 @@
 						})}
 					</span>
 				{:else}
-					<span>{tr($locale, 'defense.waveLeft', { count: defenseState.remaining })}</span>
+					<span class="defense-wave-info">
+						{tr($locale, 'defense.waveLeft', { count: defenseState.remaining })}
+					</span>
 					{#if defenseState.overtime}
 						<span class="defense-overtime">{tr($locale, 'defense.overtime')}</span>
 					{/if}
@@ -867,16 +887,17 @@
 			<div class="defense-enter-actions">
 				<button
 					type="button"
-					class="defense-mode-btn"
+					class="g-btn g-btn--secondary defense-mode-btn"
 					onclick={() => EventBus.emit('defense-view-mode', { view: 'map' })}
 				>
 					{tr($locale, 'defense.mapInstall')}
 				</button>
 				<button
 					type="button"
-					class="defense-start-btn"
+					class="g-btn g-btn--primary defense-start-btn"
 					onclick={() => EventBus.emit('defense-start-round')}
 				>
+					<span class="g-play-ic" aria-hidden="true"></span>
 					{tr($locale, 'defense.startRound', { wave: defenseState.wave })}
 				</button>
 			</div>
@@ -1057,7 +1078,7 @@
 		position: absolute;
 		inset: 0;
 		pointer-events: none;
-		font-family: 'Segoe UI', system-ui, sans-serif;
+		font-family: var(--g-font);
 		color: #eee;
 		z-index: 10;
 	}
@@ -1068,7 +1089,9 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
-		padding: 12px 16px;
+		padding: calc(env(safe-area-inset-top, 0px) + 10px)
+			calc(env(safe-area-inset-right, 0px) + 12px) 8px
+			calc(env(safe-area-inset-left, 0px) + 12px);
 	}
 
 	.left-panel {
@@ -1094,12 +1117,16 @@
 		max-width: min(100%, 200px);
 	}
 	.evo-hp-block {
-		background: rgba(0, 12, 28, 0.82);
-		border: 1px solid rgba(0, 200, 255, 0.28);
-		border-radius: 6px;
-		padding: 6px 10px 7px;
-		box-shadow: 0 0 10px rgba(0, 100, 180, 0.15);
+		background: var(--g-panel);
+		border: 1px solid var(--g-line);
+		border-radius: var(--g-radius-sm);
+		padding: 7px 11px 9px;
+		box-shadow: var(--g-shadow);
 		box-sizing: border-box;
+	}
+	.evo-hp-bar {
+		margin-top: 5px;
+		height: 9px;
 	}
 	.evo-hp-label {
 		font-size: 0.52rem;
@@ -1151,9 +1178,10 @@
 		min-width: 0;
 		font-size: 0.5rem;
 		font-weight: 700;
-		border-radius: 6px;
-		background: rgba(0, 18, 40, 0.9);
-		border: 1px solid rgba(0, 200, 255, 0.22);
+		border-radius: 8px;
+		background: linear-gradient(180deg, rgba(24, 48, 78, 0.9), rgba(10, 22, 40, 0.92));
+		border: 1px solid var(--g-line-soft);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 		color: #ddeeff;
 		text-align: center;
 		line-height: 1.1;
@@ -1284,10 +1312,10 @@
 		width: 100%;
 		height: 110px;
 		box-sizing: border-box;
-		border-radius: 4px;
+		border-radius: var(--g-radius-sm);
 		background: rgba(0, 10, 25, 0.82);
-		border: 1px solid rgba(0, 200, 255, 0.3);
-		box-shadow: 0 0 10px rgba(0, 150, 255, 0.2);
+		border: 1px solid var(--g-line);
+		box-shadow: var(--g-shadow);
 		overflow: hidden;
 	}
 	.evo-label {
@@ -1324,11 +1352,12 @@
 	.pause-modal {
 		padding: 28px 36px 32px;
 		min-width: min(92vw, 300px);
-		border-radius: 12px;
-		background: linear-gradient(165deg, rgba(15, 25, 45, 0.96), rgba(8, 12, 28, 0.98));
-		border: 1px solid rgba(0, 200, 255, 0.35);
-		box-shadow: 0 0 32px rgba(0, 120, 200, 0.25);
+		border-radius: 18px;
+		background: var(--g-panel);
+		border: 1px solid var(--g-line);
+		box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 32px rgba(0, 120, 200, 0.25);
 		text-align: center;
+		animation: g-pop 0.18s ease-out;
 	}
 	.pause-modal h2 {
 		margin: 0 0 8px;
@@ -1352,8 +1381,28 @@
 		margin: 0 auto 16px;
 	}
 	.pause-settings-row .pause-open-setting {
-		flex: 1;
-		margin: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		min-height: 48px;
+		padding: 12px 14px;
+		border-radius: var(--g-radius-sm);
+		border: 1.5px solid var(--g-line-soft);
+		background: linear-gradient(180deg, rgba(30, 58, 92, 0.9), rgba(13, 30, 52, 0.9));
+		color: var(--g-ink);
+		font-family: var(--g-font);
+		font-size: 0.84rem;
+		font-weight: 800;
+		letter-spacing: 0.04em;
+		cursor: pointer;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+		transition:
+			transform 0.08s ease,
+			filter 0.12s ease;
+	}
+	.pause-open-setting:active {
+		transform: scale(0.97);
 	}
 	.pause-open-setting {
 		display: flex;
@@ -1402,28 +1451,37 @@
 		gap: 10px;
 	}
 	.pause-btn {
-		padding: 10px 18px;
-		font-size: 0.88rem;
-		font-weight: 700;
-		border-radius: 8px;
+		min-height: 50px;
+		padding: 12px 18px;
+		font-size: 0.94rem;
+		font-weight: 800;
+		border-radius: 12px;
 		cursor: pointer;
-		font-family: inherit;
-		border: 1px solid rgba(100, 150, 190, 0.45);
-		background: rgba(0, 0, 0, 0.35);
-		color: rgba(200, 215, 235, 0.9);
+		font-family: var(--g-font);
+		border: 1.5px solid var(--g-line-soft);
+		background: linear-gradient(180deg, rgba(30, 58, 92, 0.92), rgba(13, 30, 52, 0.92));
+		color: var(--g-ink);
+		box-shadow:
+			0 4px 14px rgba(0, 0, 0, 0.4),
+			inset 0 1px 0 rgba(255, 255, 255, 0.15);
 		transition:
-			border-color 0.15s,
-			color 0.15s,
-			box-shadow 0.15s;
+			transform 0.08s ease,
+			filter 0.12s ease;
+	}
+	.pause-btn:active {
+		transform: scale(0.97);
 	}
 	.pause-btn:hover {
 		border-color: #6af;
 		color: #bff;
 	}
 	.pause-btn.primary {
-		border-color: rgba(0, 200, 255, 0.55);
-		background: rgba(0, 60, 90, 0.45);
-		color: #00eeff;
+		border: 2px solid #9dffc0;
+		background: linear-gradient(180deg, #2fae57, #17703a);
+		color: #f2fff6;
+		box-shadow:
+			0 8px 24px rgba(47, 220, 110, 0.35),
+			inset 0 1px 0 rgba(255, 255, 255, 0.32);
 	}
 	.pause-btn.primary:hover {
 		box-shadow: 0 0 16px rgba(0, 200, 255, 0.35);
@@ -1434,11 +1492,11 @@
 		position: relative;
 		width: 160px;
 		height: 160px;
-		border-radius: 4px;
+		border-radius: var(--g-radius);
+		border: 1.5px solid var(--g-line);
 		overflow: hidden;
-		box-shadow:
-			0 0 12px rgba(0, 200, 255, 0.3),
-			0 0 4px rgba(0, 0, 0, 0.8);
+		box-shadow: var(--g-shadow), 0 0 14px rgba(0, 200, 255, 0.28);
+		box-sizing: border-box;
 	}
 	.minimap-canvas {
 		display: block;
@@ -1447,12 +1505,15 @@
 	}
 	.minimap-label {
 		position: absolute;
-		bottom: 2px;
-		left: 4px;
+		bottom: 5px;
+		left: 7px;
 		font-size: 0.6rem;
-		font-weight: 700;
-		letter-spacing: 0.1em;
-		color: rgba(0, 200, 255, 0.5);
+		font-weight: 900;
+		letter-spacing: 0.16em;
+		color: rgba(190, 240, 255, 0.85);
+		background: rgba(4, 12, 22, 0.65);
+		border-radius: 5px;
+		padding: 1px 6px;
 		pointer-events: none;
 	}
 
@@ -1462,14 +1523,15 @@
 		bottom: 0;
 		left: 0;
 		right: 0;
-		height: 20px;
-		background: rgba(0, 0, 0, 0.5);
-		border-top: 1px solid rgba(0, 200, 255, 0.2);
+		height: 18px;
+		background: rgba(2, 8, 16, 0.72);
+		border-top: 1px solid var(--g-line-soft);
+		box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.65);
 	}
 	.exp-bar-fill {
 		height: 100%;
-		background: linear-gradient(90deg, #0066ff, #00ddff);
-		box-shadow: 0 0 8px #00aaff;
+		background: linear-gradient(180deg, #8df5ff, #19b8e8 55%, #0a6fd8);
+		box-shadow: 0 0 10px rgba(25, 211, 255, 0.65);
 		transition: width 0.3s ease-out;
 	}
 	.exp-label {
@@ -1703,7 +1765,7 @@
 	/* ── BOSS 배너 (뷰포트 높이 상단 1/3 구간의 중앙 ≈ top 16.67%) ── */
 	.boss-banner {
 		position: absolute;
-		top: calc(100% / 6);
+		top: clamp(300px, 42%, 380px);
 		left: 50%;
 		transform: translate(-50%, -50%);
 		animation: bossFlash 0.5s ease-in-out infinite alternate;
@@ -1726,7 +1788,7 @@
 
 	.cleared-banner {
 		position: absolute;
-		top: 38%;
+		top: 58%;
 		left: 50%;
 		transform: translateX(-50%);
 		animation: slideFade 3.5s ease-out forwards;
@@ -1956,31 +2018,37 @@
 		margin-top: 0.5rem;
 	}
 	.go-btn {
-		padding: 0.6rem 1.35rem;
-		font-size: 0.95rem;
-		font-weight: 600;
-		border: 2px solid #6af;
-		background: transparent;
-		color: #6af;
-		border-radius: 6px;
+		min-height: 50px;
+		padding: 12px 26px;
+		font-size: 0.98rem;
+		font-weight: 800;
+		font-family: var(--g-font);
+		border: 2px solid #9dffc0;
+		background: linear-gradient(180deg, #2fae57, #17703a);
+		color: #f2fff6;
+		border-radius: 12px;
 		cursor: pointer;
+		box-shadow:
+			0 8px 24px rgba(47, 220, 110, 0.3),
+			inset 0 1px 0 rgba(255, 255, 255, 0.32);
 		transition:
-			background 0.2s,
-			color 0.2s,
-			border-color 0.2s;
+			transform 0.08s ease,
+			filter 0.12s ease;
+	}
+	.go-btn:active {
+		transform: scale(0.97);
 	}
 	.go-btn:hover {
-		background: #6af;
-		color: #111;
+		filter: brightness(1.1);
 	}
 	.go-btn-shop {
-		border-color: rgba(255, 200, 120, 0.75);
-		color: #ffd8a0;
+		border-color: rgba(255, 211, 77, 0.8);
+		background: linear-gradient(180deg, rgba(96, 72, 14, 0.95), rgba(58, 42, 6, 0.95));
+		color: #ffe9a8;
+		box-shadow: 0 8px 24px rgba(255, 211, 77, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 	}
 	.go-btn-shop:hover {
-		background: rgba(255, 200, 120, 0.2);
-		color: #fff8e8;
-		border-color: rgba(255, 220, 160, 0.95);
+		filter: brightness(1.12);
 	}
 	.box button {
 		padding: 0.6rem 2rem;
@@ -2006,7 +2074,7 @@
 				calc(env(safe-area-inset-right, 0px) + 10px) 8px calc(env(safe-area-inset-left, 0px) + 10px);
 		}
 		.left-panel {
-			max-width: 46vw;
+			max-width: 40vw;
 		}
 		.left-panel-main {
 			gap: 6px;
@@ -2023,7 +2091,7 @@
 		}
 		.center-panel {
 			top: calc(env(safe-area-inset-top, 0px) + 8px);
-			max-width: 44vw;
+			max-width: 34vw;
 		}
 		.time-display {
 			font-size: 1.35rem;
@@ -2126,115 +2194,150 @@
 			width: min(100%, 340px);
 			margin: 0 auto;
 		}
-		.center-panel {
+		.left-panel {
 			max-width: 38vw;
+		}
+		.left-panel-main {
+			flex-direction: column;
+			gap: 5px;
+		}
+		.center-panel {
+			max-width: 26vw;
 		}
 		.time-elapsed-row {
 			display: none;
 		}
 	}
 
-	/* ── 코어 디펜스 ── */
+	/* ── 코어 디펜스 (진입·전투 모드) ──────────────────────────────────────
+	 * 구역: 상단 HUD 아래 중앙 디펜스 패널 / 하단 중앙 액션 바 /
+	 * 토스트는 액션 바 위, 배너는 화면 중앙 상단. 터치 컨트롤(좌하단 스틱,
+	 * 우하단 버튼)과 겹치지 않게 방향별로 오프셋을 둔다. */
+	/* 디펜스에서는 생존 카운트다운 대신 디펜스 패널이 시간·자원을 보여준다 */
+	.hud.defense .center-panel {
+		display: none;
+	}
 	.defense-top {
 		position: absolute;
-		top: calc(env(safe-area-inset-top, 0px) + 118px);
+		top: calc(env(safe-area-inset-top, 0px) + 206px);
 		left: 50%;
 		transform: translateX(-50%);
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		gap: 4px;
+		gap: 6px;
+		padding: 9px 14px 10px;
 		pointer-events: none;
 		z-index: 30;
-		max-width: 94vw;
+		width: min(640px, calc(100vw - 24px));
+		box-sizing: border-box;
 	}
 	.defense-core-row {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		background: rgba(6, 14, 24, 0.72);
-		border: 1px solid rgba(0, 213, 255, 0.45);
-		border-radius: 8px;
-		padding: 5px 10px;
-		color: #dff6ff;
-		font-size: 0.78rem;
-		font-weight: 700;
+		gap: 9px;
+		min-width: 0;
+	}
+	.defense-core-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		font-size: 0.84rem;
+		font-weight: 900;
+		letter-spacing: 0.04em;
+		color: var(--g-ink);
+		white-space: nowrap;
 	}
 	.defense-core-bar {
-		width: min(34vw, 220px);
-		height: 10px;
-		background: rgba(255, 255, 255, 0.14);
-		border-radius: 5px;
-		overflow: hidden;
+		flex: 1 1 auto;
+		min-width: 60px;
+		height: 14px;
 	}
-	.defense-core-fill {
-		height: 100%;
-		background: linear-gradient(90deg, #00b8dd, #66eaff);
-		transition: width 0.2s;
-	}
-	.defense-coins {
-		color: #ffd34d;
+	.defense-core-hp {
+		font-size: 0.86rem;
+		font-weight: 900;
+		font-variant-numeric: tabular-nums;
+		color: #bdf3ff;
+		white-space: nowrap;
 	}
 	.defense-wave-row {
 		display: flex;
 		flex-wrap: wrap;
+		align-items: center;
 		justify-content: center;
 		gap: 4px 10px;
-		color: #cfe9ff;
-		font-size: 0.74rem;
+		color: var(--g-ink-dim);
+		font-size: 0.78rem;
 		font-weight: 600;
-		text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+		text-align: center;
+	}
+	.defense-wave-badge {
+		font-weight: 900;
+		color: #0a1626;
+		background: linear-gradient(180deg, #8df5ff, var(--g-cyan));
+		border-radius: 6px;
+		padding: 2px 9px;
+		letter-spacing: 0.03em;
+		white-space: nowrap;
 	}
 	.defense-prep {
 		color: #8dffb0;
+		font-weight: 800;
+		white-space: nowrap;
+	}
+	.defense-overtime {
+		color: #ff9d7a;
+		font-weight: 900;
+		white-space: nowrap;
 	}
 	.defense-banner {
 		position: absolute;
-		top: 30%;
+		top: 44%;
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 40;
 		pointer-events: none;
 		color: #fff;
-		font-size: clamp(1rem, 3.4vw, 1.6rem);
-		font-weight: 800;
+		font-size: clamp(1.1rem, 3.6vw, 1.7rem);
+		font-weight: 900;
+		letter-spacing: 0.04em;
 		text-align: center;
-		text-shadow: 0 2px 10px rgba(0, 0, 0, 0.95);
+		text-shadow:
+			0 0 18px rgba(25, 211, 255, 0.55),
+			0 2px 10px rgba(0, 0, 0, 0.95);
 		max-width: 92vw;
+		animation: g-pop 0.2s ease-out;
 	}
+	/* 토스트: 상단 디펜스 패널 아래 중앙 고정 (설치 모드 포함) */
 	.defense-toast {
 		position: absolute;
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 118px);
+		top: calc(env(safe-area-inset-top, 0px) + 292px);
 		left: 50%;
 		transform: translateX(-50%);
-		z-index: 40;
+		z-index: 45;
 		pointer-events: none;
-		background: rgba(6, 14, 24, 0.85);
-		border: 1px solid rgba(255, 211, 77, 0.55);
+		background: rgba(24, 18, 4, 0.92);
+		border: 1.5px solid rgba(255, 211, 77, 0.7);
 		color: #ffe9a8;
-		border-radius: 8px;
-		padding: 6px 12px;
-		font-size: 0.8rem;
-		font-weight: 700;
-		white-space: nowrap;
-	}
-	.defense-elapsed {
-		color: #cfe9ff;
-		font-variant-numeric: tabular-nums;
-	}
-	.defense-elapsed.over {
-		color: #ff9d7a;
-	}
-	.defense-overtime {
-		color: #ff9d7a;
+		border-radius: 999px;
+		padding: 9px 18px;
+		font-size: 0.84rem;
 		font-weight: 800;
+		white-space: nowrap;
+		max-width: calc(100vw - 32px);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+		animation: g-slide-down 0.18s ease-out;
 	}
+	/* 설치 모드 토스트: 상단 바(96px 구역) 아래, 줌 버튼 구역과 겹치지 않게 */
 	.defense-toast.in-map {
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
+		top: calc(env(safe-area-inset-top, 0px) + 104px);
+		left: calc(60px + (100vw - 160px) / 2);
+		max-width: calc(100vw - 176px);
 	}
 	.defense-enter-actions {
 		position: absolute;
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 35;
@@ -2244,40 +2347,94 @@
 		/* .hud 가 pointer-events:none 이라 명시하지 않으면 버튼 클릭이 통과한다 */
 		pointer-events: auto;
 	}
-	.defense-mode-btn,
-	.defense-start-btn {
-		border-radius: 12px;
-		font-weight: 800;
-		cursor: pointer;
-		touch-action: manipulation;
-	}
 	.defense-mode-btn {
-		border: 1.5px solid rgba(160, 210, 255, 0.6);
-		background: rgba(8, 18, 30, 0.92);
-		color: #e8f6ff;
-		padding: 13px 16px;
-		font-size: 0.88rem;
+		min-height: 52px;
+		border-radius: 14px;
+		padding: 12px 20px;
+		font-size: 0.92rem;
+		white-space: nowrap;
 	}
 	.defense-start-btn {
-		border: 2px solid #8dffb0;
-		background: linear-gradient(180deg, #1d6b38, #124d27);
-		color: #eafff0;
-		padding: 15px 30px;
-		font-size: 1.05rem;
-		box-shadow: 0 6px 22px rgba(40, 220, 110, 0.35);
+		white-space: nowrap;
 	}
-	@media (pointer: coarse) {
-		.defense-enter-actions {
-			bottom: calc(env(safe-area-inset-bottom, 0px) + 168px);
+	@media (pointer: coarse) and (orientation: landscape) {
+		/* 가로: 스틱·버튼 사이 중앙 하단, 디펜스 패널은 상단 HUD 바로 아래 */
+		.defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 150px);
 		}
 		.defense-toast {
-			bottom: calc(env(safe-area-inset-bottom, 0px) + 252px);
+			top: calc(env(safe-area-inset-top, 0px) + 234px);
+		}
+		.defense-banner {
+			top: 64%;
+		}
+		.defense-enter-actions {
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
+		}
+	}
+	@media (pointer: coarse) and (orientation: portrait) {
+		/* 세로: 액션 바는 스틱·점프 버튼 위, 토스트는 그 위 */
+		.defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 226px);
+		}
+		/* 세로 디펜스: 좌측 패널 높이를 제한해 디펜스 패널과 겹치지 않게 */
+		.hud.defense .evo-wrap {
+			height: 48px;
+		}
+		.hud.defense .picked-cards-grid {
+			max-height: 80px;
+			overflow-y: auto;
+			pointer-events: auto;
+		}
+		.defense-toast {
+			top: auto;
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 266px);
 		}
 		.defense-toast.in-map {
-			bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
+			top: calc(env(safe-area-inset-top, 0px) + 104px);
+			bottom: auto;
+		}
+		/* 일시정지 터치 버튼(하단 190px까지) 위로 올려 겹침 방지 */
+		.defense-enter-actions {
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
+		}
+	}
+	@media (max-width: 820px) and (pointer: fine) {
+		.defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 150px);
+		}
+		.defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 234px);
+		}
+		.defense-toast.in-map {
+			top: calc(env(safe-area-inset-top, 0px) + 104px);
+		}
+	}
+	@media (max-width: 640px) {
+		.defense-core-label {
+			display: none;
 		}
 		.defense-top {
-			top: calc(env(safe-area-inset-top, 0px) + 96px);
+			padding: 8px 10px 9px;
+		}
+		.g-chip {
+			font-size: 0.76rem;
+			padding: 4px 8px 4px 5px;
+		}
+		.defense-start-btn {
+			padding: 13px 22px;
+			font-size: 1rem;
+			min-height: 52px;
+		}
+		.defense-mode-btn {
+			padding: 11px 14px;
+			font-size: 0.86rem;
+			min-height: 48px;
+		}
+	}
+	@media (max-width: 430px) {
+		.defense-core-row .g-chip:last-child {
+			display: none;
 		}
 	}
 </style>

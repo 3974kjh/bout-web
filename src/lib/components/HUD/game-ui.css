@@ -1,0 +1,296 @@
+/*
+ * BOUT 게임 UI 디자인 시스템 (설치 모드 / 진입·전투 모드 공통)
+ * 메카 SF 톤: 딥 네이비 패널 + 시안 라인 + 골드 자원 + 그린 주요 행동.
+ * 모든 HUD 컴포넌트는 이 변수·공통 클래스를 공유해 버튼/패널 모양을 통일한다.
+ */
+:root {
+	--g-ink: #eaf6ff;
+	--g-ink-dim: rgba(196, 224, 245, 0.78);
+	--g-panel: linear-gradient(165deg, rgba(16, 32, 54, 0.92), rgba(7, 15, 28, 0.94));
+	--g-panel-solid: rgba(9, 19, 34, 0.94);
+	--g-line: rgba(0, 213, 255, 0.38);
+	--g-line-soft: rgba(140, 200, 240, 0.22);
+	--g-cyan: #19d3ff;
+	--g-gold: #ffd34d;
+	--g-green: #3fe07c;
+	--g-red: #ff5a4d;
+	--g-radius: 14px;
+	--g-radius-sm: 10px;
+	--g-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+	--g-font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+/* ── 패널 ─────────────────────────────────────────────────────────────── */
+.g-panel {
+	background: var(--g-panel);
+	border: 1px solid var(--g-line);
+	border-radius: var(--g-radius);
+	box-shadow: var(--g-shadow);
+	color: var(--g-ink);
+	font-family: var(--g-font);
+}
+
+/* ── 자원 칩 (코인·코어·시간 등 아이콘+수치) ─────────────────────────── */
+.g-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 11px 5px 7px;
+	border-radius: 999px;
+	background: rgba(4, 12, 22, 0.72);
+	border: 1px solid var(--g-line-soft);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+	font-size: 0.84rem;
+	font-weight: 800;
+	font-variant-numeric: tabular-nums;
+	color: var(--g-ink);
+	white-space: nowrap;
+	line-height: 1.15;
+}
+.g-chip .g-num {
+	letter-spacing: 0.02em;
+}
+.g-coin-ic {
+	flex: 0 0 auto;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: radial-gradient(circle at 35% 30%, #fff3b0, #ffd34d 55%, #d99a16);
+	border: 1.5px solid #ffe9a8;
+	box-shadow: 0 0 6px rgba(255, 211, 77, 0.55);
+}
+.g-core-ic {
+	flex: 0 0 auto;
+	width: 13px;
+	height: 13px;
+	margin: 0 2px;
+	transform: rotate(45deg);
+	border-radius: 3px;
+	background: radial-gradient(circle at 35% 30%, #bdf3ff, #19d3ff 60%, #0a7fb8);
+	border: 1.5px solid #aeeaff;
+	box-shadow: 0 0 7px rgba(25, 211, 255, 0.6);
+}
+.g-clock-ic {
+	flex: 0 0 auto;
+	width: 15px;
+	height: 15px;
+	border-radius: 50%;
+	border: 2px solid var(--g-ink-dim);
+	position: relative;
+	box-sizing: border-box;
+}
+.g-clock-ic::before,
+.g-clock-ic::after {
+	content: '';
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	background: var(--g-ink-dim);
+	border-radius: 2px;
+	transform-origin: 0 0;
+}
+.g-clock-ic::before {
+	width: 2px;
+	height: 5px;
+	transform: translate(-50%, -100%);
+}
+.g-clock-ic::after {
+	width: 4px;
+	height: 2px;
+	transform: translate(0, -50%);
+}
+.g-chip.over .g-num {
+	color: #ff9d7a;
+}
+
+/* ── 버튼 ─────────────────────────────────────────────────────────────── */
+.g-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 10px 18px;
+	border-radius: var(--g-radius-sm);
+	border: 1.5px solid var(--g-line);
+	background: linear-gradient(180deg, rgba(30, 58, 92, 0.95), rgba(13, 30, 52, 0.95));
+	color: var(--g-ink);
+	font-family: var(--g-font);
+	font-size: 0.88rem;
+	font-weight: 800;
+	letter-spacing: 0.02em;
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+	box-shadow:
+		0 4px 14px rgba(0, 0, 0, 0.4),
+		inset 0 1px 0 rgba(255, 255, 255, 0.16);
+	transition:
+		transform 0.08s ease,
+		filter 0.12s ease,
+		box-shadow 0.12s ease;
+}
+.g-btn:hover:not(:disabled) {
+	filter: brightness(1.14);
+}
+.g-btn:active:not(:disabled) {
+	transform: scale(0.96);
+	filter: brightness(0.94);
+}
+.g-btn:disabled {
+	opacity: 0.42;
+	cursor: default;
+	filter: grayscale(0.5);
+}
+/* 주요 행동 (라운드 시작 등): 크고 눈에 띄게 */
+.g-btn--primary {
+	min-height: 56px;
+	padding: 14px 34px;
+	border-radius: 16px;
+	border: 2px solid #9dffc0;
+	background: linear-gradient(180deg, #2fae57, #17703a);
+	color: #f2fff6;
+	font-size: 1.08rem;
+	font-weight: 900;
+	letter-spacing: 0.04em;
+	text-shadow: 0 1px 2px rgba(0, 60, 25, 0.6);
+	box-shadow:
+		0 8px 26px rgba(47, 220, 110, 0.38),
+		inset 0 1px 0 rgba(255, 255, 255, 0.35),
+		inset 0 -3px 0 rgba(0, 0, 0, 0.22);
+}
+.g-btn--primary:hover:not(:disabled) {
+	filter: brightness(1.1);
+}
+.g-play-ic {
+	flex: 0 0 auto;
+	width: 0;
+	height: 0;
+	border-left: 13px solid #f2fff6;
+	border-top: 8px solid transparent;
+	border-bottom: 8px solid transparent;
+	filter: drop-shadow(0 1px 2px rgba(0, 60, 25, 0.55));
+}
+/* 보조 행동 */
+.g-btn--secondary {
+	border-color: rgba(160, 210, 255, 0.55);
+	background: linear-gradient(180deg, rgba(22, 44, 72, 0.92), rgba(10, 24, 42, 0.92));
+}
+/* 위험/회수 */
+.g-btn--danger {
+	border-color: rgba(255, 120, 105, 0.55);
+	background: linear-gradient(180deg, rgba(84, 34, 34, 0.92), rgba(52, 20, 22, 0.92));
+	color: #ffe3de;
+}
+/* 비용 표기 (버튼 안) */
+.g-cost {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--g-gold);
+	font-variant-numeric: tabular-nums;
+}
+.g-cost .g-coin-ic {
+	width: 13px;
+	height: 13px;
+}
+.g-btn:disabled .g-cost {
+	color: var(--g-red);
+}
+
+/* 아이콘 전용 버튼 (일시정지·줌·닫기) */
+.g-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 44px;
+	min-width: 44px;
+	padding: 0;
+	border-radius: var(--g-radius-sm);
+	border: 1.5px solid var(--g-line);
+	background: linear-gradient(180deg, rgba(30, 58, 92, 0.92), rgba(13, 30, 52, 0.92));
+	color: var(--g-ink);
+	font-family: var(--g-font);
+	font-size: 1.15rem;
+	font-weight: 800;
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+	box-shadow:
+		0 4px 14px rgba(0, 0, 0, 0.4),
+		inset 0 1px 0 rgba(255, 255, 255, 0.16);
+	transition:
+		transform 0.08s ease,
+		filter 0.12s ease;
+}
+.g-icon-btn:active {
+	transform: scale(0.94);
+	filter: brightness(0.94);
+}
+.g-pause-ic {
+	display: block;
+	width: 15px;
+	height: 17px;
+	border-left: 5px solid var(--g-ink);
+	border-right: 5px solid var(--g-ink);
+	box-sizing: border-box;
+}
+
+/* ── 게이지 바 ────────────────────────────────────────────────────────── */
+.g-bar {
+	position: relative;
+	height: 12px;
+	border-radius: 999px;
+	background: rgba(2, 8, 16, 0.75);
+	border: 1px solid var(--g-line-soft);
+	overflow: hidden;
+	box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
+}
+.g-bar-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: linear-gradient(180deg, #7df3ff, #19b8e8 55%, #0a7fb8);
+	box-shadow: 0 0 8px rgba(25, 211, 255, 0.55);
+	transition: width 0.25s ease;
+}
+.g-bar-fill.hp {
+	background: linear-gradient(180deg, #a8ffb8, #3fe07c 55%, #1d9e4b);
+	box-shadow: 0 0 8px rgba(63, 224, 124, 0.55);
+}
+.g-bar-fill.low {
+	background: linear-gradient(180deg, #ffb0a3, #ff5a4d 55%, #c42b1e);
+	box-shadow: 0 0 8px rgba(255, 90, 77, 0.6);
+}
+
+/* ── 등장 애니메이션 (가볍게, transform/opacity만) ────────────────────── */
+@keyframes g-slide-up {
+	from {
+		opacity: 0;
+		transform: translateY(12px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+@keyframes g-slide-down {
+	from {
+		opacity: 0;
+		transform: translate(-50%, -10px);
+	}
+	to {
+		opacity: 1;
+		transform: translate(-50%, 0);
+	}
+}
+@keyframes g-pop {
+	0% {
+		opacity: 0;
+		transform: scale(0.92);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+}

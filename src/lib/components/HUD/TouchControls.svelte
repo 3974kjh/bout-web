@@ -12,9 +12,11 @@
 		/** 카드 모달·일시정지·게임오버 중에는 숨긴다 */
 		visible: boolean;
 		onPause: () => void;
+		/** 디펜스 모드에서는 상단 패널과 겹치는 세로 힌트를 숨긴다 */
+		defense?: boolean;
 	}
 
-	let { visible, onPause }: Props = $props();
+	let { visible, onPause, defense = false }: Props = $props();
 
 	// ?mobile=1 강제 프로필에서는 데스크톱에서도 터치 UI를 확인할 수 있게 한다.
 	const forceShow = getQualityProfile().isMobile;
@@ -126,7 +128,7 @@
 
 {#if visible}
 	<div class="touch-controls" class:force-show={forceShow} class:force-hide={forceHide}>
-		<p class="portrait-hint">가로 모드 권장 · Landscape recommended</p>
+		{#if !defense}<p class="portrait-hint">가로 모드 권장 · Landscape recommended</p>{/if}
 
 		<div
 			class="stick"
@@ -208,6 +210,7 @@
 		-webkit-user-select: none;
 		user-select: none;
 		-webkit-tap-highlight-color: transparent;
+		font-family: var(--g-font);
 	}
 
 	.portrait-hint {
@@ -218,23 +221,26 @@
 		.portrait-hint {
 			display: block;
 			position: absolute;
-			top: calc(env(safe-area-inset-top, 0px) + 118px);
+			/* 상단 HUD·디펜스 패널 구역 아래 */
+			top: calc(env(safe-area-inset-top, 0px) + 214px);
 			left: 50%;
 			transform: translateX(-50%);
 			margin: 0;
-			padding: 4px 12px;
+			padding: 6px 14px;
 			border-radius: 999px;
-			background: rgba(0, 16, 36, 0.72);
-			border: 1px solid rgba(0, 200, 255, 0.35);
-			color: rgba(190, 230, 255, 0.92);
-			font-size: 0.68rem;
-			font-weight: 700;
+			background: rgba(9, 19, 34, 0.88);
+			border: 1px solid var(--g-line);
+			box-shadow: var(--g-shadow);
+			color: var(--g-ink);
+			font-size: 0.7rem;
+			font-weight: 800;
 			letter-spacing: 0.04em;
 			white-space: nowrap;
 			pointer-events: none;
 		}
 	}
 
+	/* ── 조이스틱 ── */
 	.stick {
 		position: absolute;
 		left: calc(env(safe-area-inset-left, 0px) + 18px);
@@ -242,30 +248,63 @@
 		width: 124px;
 		height: 124px;
 		border-radius: 50%;
-		background: rgba(0, 20, 44, 0.38);
-		border: 1.5px solid rgba(0, 200, 255, 0.4);
+		background:
+			radial-gradient(circle at center, transparent 56%, rgba(25, 211, 255, 0.1) 57%, transparent 72%),
+			radial-gradient(circle at center, rgba(10, 26, 48, 0.42), rgba(6, 16, 32, 0.55));
+		border: 2px solid rgba(25, 211, 255, 0.45);
+		box-shadow:
+			0 8px 24px rgba(0, 0, 0, 0.4),
+			inset 0 0 24px rgba(25, 211, 255, 0.12);
 		pointer-events: auto;
 		touch-action: none;
+	}
+	.stick::before,
+	.stick::after {
+		content: '';
+		position: absolute;
+		background: rgba(160, 220, 255, 0.35);
+		border-radius: 2px;
+		pointer-events: none;
+	}
+	.stick::before {
+		left: 50%;
+		top: 7px;
+		width: 3px;
+		height: 10px;
+		transform: translateX(-50%);
+		box-shadow: 0 100px 0 rgba(160, 220, 255, 0.35);
+	}
+	.stick::after {
+		top: 50%;
+		left: 7px;
+		height: 3px;
+		width: 10px;
+		transform: translateY(-50%);
+		box-shadow: 100px 0 0 rgba(160, 220, 255, 0.35);
 	}
 
 	.stick-knob {
 		position: absolute;
 		left: 50%;
 		top: 50%;
-		width: 54px;
-		height: 54px;
-		margin: -27px 0 0 -27px;
+		width: 56px;
+		height: 56px;
+		margin: -28px 0 0 -28px;
 		border-radius: 50%;
 		background: radial-gradient(
-			circle at 35% 30%,
-			rgba(140, 230, 255, 0.85),
-			rgba(0, 110, 190, 0.75)
+			circle at 35% 28%,
+			rgba(200, 246, 255, 0.95),
+			rgba(25, 160, 230, 0.85) 58%,
+			rgba(8, 90, 160, 0.9)
 		);
-		border: 1.5px solid rgba(170, 240, 255, 0.8);
-		box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+		border: 2px solid rgba(190, 242, 255, 0.9);
+		box-shadow:
+			0 4px 16px rgba(0, 0, 0, 0.5),
+			inset 0 -4px 8px rgba(0, 40, 90, 0.45);
 		pointer-events: none;
 	}
 
+	/* ── 액션 버튼 ── */
 	.touch-buttons {
 		position: absolute;
 		right: calc(env(safe-area-inset-right, 0px) + 16px);
@@ -280,49 +319,76 @@
 		pointer-events: auto;
 		touch-action: none;
 		border-radius: 50%;
-		border: 1.5px solid rgba(0, 200, 255, 0.5);
-		background: rgba(0, 24, 52, 0.5);
-		color: rgba(205, 240, 255, 0.95);
-		font-family: inherit;
-		font-weight: 800;
-		letter-spacing: 0.08em;
+		border: 2px solid rgba(25, 211, 255, 0.55);
+		background: radial-gradient(
+			circle at 35% 28%,
+			rgba(70, 140, 205, 0.62),
+			rgba(10, 34, 66, 0.68) 70%
+		);
+		box-shadow:
+			0 6px 20px rgba(0, 0, 0, 0.45),
+			inset 0 1px 0 rgba(255, 255, 255, 0.3),
+			inset 0 -5px 10px rgba(0, 20, 50, 0.5);
+		color: #eaf6ff;
+		font-family: var(--g-font);
+		font-weight: 900;
+		letter-spacing: 0.1em;
+		text-shadow: 0 1px 3px rgba(0, 20, 50, 0.8);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		padding: 0;
+		-webkit-tap-highlight-color: transparent;
+		transition:
+			transform 0.07s ease,
+			filter 0.1s ease;
 	}
 
 	.touch-btn:active {
-		background: rgba(0, 90, 150, 0.65);
+		transform: scale(0.93);
+		filter: brightness(1.35);
 	}
 
 	.touch-btn--jump {
-		width: 84px;
-		height: 84px;
-		font-size: 0.78rem;
+		width: 86px;
+		height: 86px;
+		font-size: 0.8rem;
+		border-color: rgba(120, 255, 170, 0.65);
+		background: radial-gradient(
+			circle at 35% 28%,
+			rgba(80, 220, 140, 0.6),
+			rgba(12, 80, 44, 0.68) 70%
+		);
 	}
 
 	.touch-btn--dash {
-		width: 66px;
-		height: 66px;
-		font-size: 0.68rem;
+		width: 68px;
+		height: 68px;
+		font-size: 0.7rem;
 		margin-bottom: 6px;
+		border-color: rgba(255, 211, 77, 0.65);
+		background: radial-gradient(
+			circle at 35% 28%,
+			rgba(255, 205, 90, 0.55),
+			rgba(110, 76, 8, 0.68) 70%
+		);
 	}
 
 	.touch-btn--pause {
 		position: absolute;
 		right: 2px;
-		bottom: 104px;
-		width: 44px;
-		height: 44px;
+		bottom: 106px;
+		width: 46px;
+		height: 46px;
+		border-radius: var(--g-radius-sm);
 	}
 
 	.pause-bars {
 		display: block;
-		width: 14px;
-		height: 16px;
-		border-left: 4px solid rgba(205, 240, 255, 0.95);
-		border-right: 4px solid rgba(205, 240, 255, 0.95);
+		width: 15px;
+		height: 17px;
+		border-left: 5px solid #eaf6ff;
+		border-right: 5px solid #eaf6ff;
 		box-sizing: border-box;
 	}
 </style>
