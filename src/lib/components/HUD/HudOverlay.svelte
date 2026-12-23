@@ -44,6 +44,7 @@
 	// ── 미니맵 ──────────────────────────────────────────────────────────────────
 	let minimapCanvas: HTMLCanvasElement | undefined = $state(undefined);
 	const MMAP_SIZE = 160;
+	const MMAP_RES = 320; // 표시 크기보다 높은 해상도로 그려 흐릿하지 않게
 
 	// ── 캐릭터 진화 프리뷰 (정비소 기체 · Three.js) ────────────────────────────
 	let mechBase = $state<MechBase>(getShopSettingsForGame().mechBase);
@@ -68,6 +69,7 @@
 		if (!minimapCanvas) return;
 		const ctx = minimapCanvas.getContext('2d');
 		if (!ctx) return;
+		ctx.setTransform(MMAP_RES / MMAP_SIZE, 0, 0, MMAP_RES / MMAP_SIZE, 0, 0);
 
 		const { bounds, player, monsters, viewport, loot = [] } = data;
 		const mapW = bounds.maxX - bounds.minX;
@@ -347,6 +349,20 @@
 	let defenseBannerTimer = 0;
 	let defenseToast = $state('');
 	let defenseToastTimer = 0;
+	// 코인 획득 시 칩 팝 피드백
+	let defenseCoinPop = $state(false);
+	let prevDefenseCoins: number | null = null;
+	let defenseCoinPopTimer = 0;
+	$effect(() => {
+		const coins = defenseState?.coins;
+		if (coins === undefined) return;
+		if (prevDefenseCoins !== null && coins > prevDefenseCoins) {
+			defenseCoinPop = true;
+			clearTimeout(defenseCoinPopTimer);
+			defenseCoinPopTimer = window.setTimeout(() => (defenseCoinPop = false), 380);
+		}
+		prevDefenseCoins = coins;
+	});
 
 	function showDefenseBanner(text: string, ms = 3200): void {
 		defenseBanner = text;
@@ -722,6 +738,12 @@
 								style="width:{Math.max(0, Math.min(100, hpPct))}%;"
 							></div>
 						</div>
+						<div class="char-exp" aria-hidden="true">
+							<span class="char-exp-label">EXP</span>
+							<div class="g-bar char-exp-bar">
+								<div class="g-bar-fill" style="width:{expProg * 100}%;"></div>
+							</div>
+						</div>
 					</div>
 					<div class="evo-wrap">
 						{#key mechBase}
@@ -790,8 +812,8 @@
 			<div class="minimap-wrap">
 				<canvas
 					bind:this={minimapCanvas}
-					width={MMAP_SIZE}
-					height={MMAP_SIZE}
+					width={MMAP_RES}
+					height={MMAP_RES}
 					class="minimap-canvas"
 				></canvas>
 				<div class="minimap-label">MAP</div>
@@ -849,8 +871,17 @@
 						)}%;"
 					></div>
 				</div>
-				<span class="defense-core-hp">{defenseState.coreHp}/{defenseState.coreMaxHp}</span>
-				<span class="g-chip">
+				<span
+					class={[
+						'defense-core-hp',
+						{
+							danger:
+								defenseState.coreMaxHp > 0 &&
+								defenseState.coreHp / defenseState.coreMaxHp < 0.3
+						}
+					]}>{defenseState.coreHp}/{defenseState.coreMaxHp}</span
+				>
+				<span class={['g-chip', { pop: defenseCoinPop }]}>
 					<i class="g-coin-ic"></i><span class="g-num">{defenseState.coins}</span>
 				</span>
 				<span
@@ -2615,5 +2646,257 @@
 			bottom: auto;
 			top: calc(env(safe-area-inset-top, 0px) + 98px);
 		}
+	}
+
+	/* ── 플로팅 HUD 위젯: 캐릭터(좌상단) · 미니맵(우상단) ────────────────
+	 * 상단 바에 붙이지 않고 z-index로 게임 화면 위에 띄운다. 상단 중앙에는
+	 * 생존 시간(생존) / 코어·코인·시간·라운드 칩(디펜스)만 남긴다. */
+	.hud-top {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 0;
+		padding: 0;
+		z-index: 30;
+		pointer-events: none;
+	}
+	.left-panel {
+		position: absolute;
+		top: calc(env(safe-area-inset-top, 0px) + 10px);
+		left: calc(env(safe-area-inset-left, 0px) + 12px);
+		z-index: 30;
+		max-width: none;
+		padding: 8px;
+		border-radius: var(--g-radius);
+		border: 1.5px solid var(--g-line);
+		background:
+			linear-gradient(135deg, rgba(25, 211, 255, 0.32) 0 12px, transparent 12px),
+			var(--g-panel);
+		box-shadow:
+			var(--g-shadow),
+			0 0 18px rgba(0, 213, 255, 0.16);
+	}
+	.left-panel-main {
+		flex-direction: column;
+		gap: 7px;
+	}
+	.left-evo-column {
+		flex-direction: row;
+		align-items: stretch;
+		gap: 8px;
+		width: 236px;
+		max-width: 236px;
+	}
+	.evo-wrap {
+		order: -1;
+		flex: 0 0 84px;
+		width: 84px;
+		height: 84px;
+		border: 1.5px solid rgba(25, 211, 255, 0.5);
+		box-shadow:
+			inset 0 0 18px rgba(0, 140, 220, 0.35),
+			0 0 12px rgba(0, 213, 255, 0.22);
+	}
+	.evo-hp-block {
+		flex: 1 1 auto;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+	}
+	.char-exp {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-top: 6px;
+	}
+	.char-exp-label {
+		font-size: 0.52rem;
+		font-weight: 900;
+		letter-spacing: 0.16em;
+		color: rgba(140, 230, 255, 0.85);
+	}
+	.char-exp-bar {
+		flex: 1 1 auto;
+		height: 7px;
+	}
+	.picked-cards-grid {
+		width: 236px;
+	}
+	/* 하단 풀폭 EXP 바는 캐릭터 패널 안 EXP 바로 대체 */
+	.exp-bar-wrap {
+		display: none;
+	}
+	.right-panel {
+		position: absolute;
+		top: calc(env(safe-area-inset-top, 0px) + 10px);
+		right: calc(env(safe-area-inset-right, 0px) + 12px);
+		z-index: 30;
+		min-width: 0;
+	}
+	.minimap-wrap,
+	.minimap-canvas {
+		width: 168px;
+		height: 168px;
+	}
+	.minimap-wrap {
+		border: 2px solid rgba(25, 211, 255, 0.55);
+		box-shadow:
+			var(--g-shadow),
+			0 0 20px rgba(0, 213, 255, 0.28),
+			inset 0 0 0 1px rgba(140, 230, 255, 0.25);
+	}
+	.center-panel {
+		top: calc(env(safe-area-inset-top, 0px) + 10px);
+		z-index: 29;
+		max-width: min(360px, calc(100vw - 500px));
+		padding: 6px 18px 8px;
+		border-radius: var(--g-radius);
+		border: 1px solid var(--g-line-soft);
+		background: var(--g-panel);
+		box-shadow: var(--g-shadow);
+	}
+	/* 디펜스 게임 모드: 상단 바 배경 제거, 칩만 중앙 플로팅 패널로 */
+	.hud.defense:not(.defense-map) .hud-top {
+		height: 0;
+		padding: 0;
+		background: transparent;
+		border-bottom: none;
+		box-shadow: none;
+	}
+	.hud.defense:not(.defense-map) .evo-wrap {
+		display: block;
+	}
+	.hud.defense:not(.defense-map) .minimap-label {
+		display: block;
+	}
+	.hud.defense:not(.defense-map) .evo-hp-block {
+		width: auto;
+		padding: 6px 10px 8px;
+	}
+	.hud.defense:not(.defense-map) .minimap-wrap,
+	.hud.defense:not(.defense-map) .minimap-canvas {
+		width: 168px;
+		height: 168px;
+	}
+	.hud.defense:not(.defense-map) .minimap-wrap {
+		border-radius: var(--g-radius);
+	}
+	.hud.defense:not(.defense-map) .defense-top {
+		top: calc(env(safe-area-inset-top, 0px) + 10px);
+		left: calc(env(safe-area-inset-left, 0px) + 276px);
+		right: calc(env(safe-area-inset-right, 0px) + 196px);
+		height: 46px;
+		padding: 0 12px;
+		background: var(--g-panel);
+		border: 1px solid var(--g-line-soft);
+		border-radius: var(--g-radius);
+		box-shadow: var(--g-shadow);
+		z-index: 29;
+	}
+	/* 배너·토스트는 칩 패널 아래 중앙에 일시 표시 */
+	.defense-banner {
+		position: absolute;
+		top: calc(env(safe-area-inset-top, 0px) + 68px);
+		left: 50%;
+		transform: translateX(-50%);
+		margin: 0;
+		white-space: nowrap;
+	}
+	.defense-toast {
+		position: absolute;
+		top: calc(env(safe-area-inset-top, 0px) + 126px);
+		left: 50%;
+		transform: translateX(-50%);
+		margin: 0;
+	}
+	@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+		.left-panel {
+			max-width: none;
+			padding: 6px;
+		}
+		.left-evo-column {
+			width: 196px;
+			max-width: 196px;
+		}
+		.evo-wrap {
+			flex-basis: 62px;
+			width: 62px;
+			height: 62px;
+		}
+		.picked-cards-grid {
+			width: 196px;
+		}
+		.minimap-wrap,
+		.minimap-canvas,
+		.hud.defense:not(.defense-map) .minimap-wrap,
+		.hud.defense:not(.defense-map) .minimap-canvas {
+			width: 128px;
+			height: 128px;
+		}
+		.center-panel {
+			max-width: min(320px, calc(100vw - 390px));
+		}
+		.hud.defense:not(.defense-map) .defense-top {
+			left: calc(env(safe-area-inset-left, 0px) + 230px);
+			right: calc(env(safe-area-inset-right, 0px) + 152px);
+		}
+	}
+	@media (orientation: portrait) and (max-width: 640px) {
+		.left-panel {
+			max-width: none;
+		}
+		.left-evo-column {
+			width: 172px;
+			max-width: 172px;
+		}
+		.evo-wrap {
+			flex-basis: 54px;
+			width: 54px;
+			height: 54px;
+		}
+		.picked-cards-grid {
+			width: 172px;
+		}
+		.minimap-wrap,
+		.minimap-canvas,
+		.hud.defense:not(.defense-map) .minimap-wrap,
+		.hud.defense:not(.defense-map) .minimap-canvas {
+			width: 116px;
+			height: 116px;
+		}
+		/* 세로: 중앙 정보는 위젯 아래 줄로 내려 겹치지 않게 */
+		.center-panel {
+			top: calc(env(safe-area-inset-top, 0px) + 138px);
+			max-width: calc(100vw - 32px);
+		}
+		.hud.defense:not(.defense-map) .hud-top {
+			height: 0;
+		}
+		.hud.defense:not(.defense-map) .evo-hp-block {
+			width: auto;
+		}
+		.hud.defense:not(.defense-map) .defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 138px);
+			left: calc(env(safe-area-inset-left, 0px) + 10px);
+			right: calc(env(safe-area-inset-right, 0px) + 10px);
+			height: 38px;
+			padding: 0 8px;
+		}
+		.defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 188px);
+		}
+		.defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 242px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-enter-actions {
+			top: calc(env(safe-area-inset-top, 0px) + 188px);
+		}
+	}
+
+	.defense-core-hp.danger {
+		color: #ff9d8a;
+		text-shadow: 0 0 10px rgba(255, 90, 77, 0.8);
 	}
 </style>

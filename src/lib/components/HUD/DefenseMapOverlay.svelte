@@ -62,6 +62,23 @@
 	// 패널 상태 영역에 표시하는 피드백 (토스트를 맵 위에 띄우지 않는다)
 	let feedback = $state('');
 	let feedbackTimer = 0;
+	// 즉각 피드백: 코인 획득 시 칩 팝, 설치 성공 시 건설 섹션 글로우 팝
+	let coinPop = $state(false);
+	let buildPop = $state(false);
+	let prevCoins: number | null = null;
+	let coinPopTimer = 0;
+	let buildPopTimer = 0;
+	$effect(() => {
+		const coins = defense.coins;
+		if (prevCoins !== null && coins > prevCoins) {
+			coinPop = true;
+			clearTimeout(coinPopTimer);
+			coinPopTimer = window.setTimeout(() => (coinPop = false), 380);
+		}
+		prevCoins = coins;
+	});
+	const hasStructures = $derived(defense.turrets.length + defense.walls.length > 0);
+	const coreDanger = $derived(defense.coreMaxHp > 0 && defense.coreHp / defense.coreMaxHp < 0.3);
 
 	const WORLD_HALF = 90;
 
@@ -95,6 +112,9 @@
 			if (fresh.length > 0) {
 				lastBuiltId = Math.max(...fresh);
 				pendingBuildPrevMaxId = null;
+				buildPop = true;
+				clearTimeout(buildPopTimer);
+				buildPopTimer = window.setTimeout(() => (buildPop = false), 420);
 			}
 		}
 		if (lastBuiltId !== null && !ids.includes(lastBuiltId)) lastBuiltId = null;
@@ -666,13 +686,14 @@
 						count: defense.enemyCount,
 						flying: defense.flyingCount
 					})}
-					{#if defense.hasBoss}· {tr($locale, 'defense.prepBoss')}{/if}
+					{#if defense.flyingCount > 0}<span class="threat-badge flying"><i class="threat-dia" aria-hidden="true"></i>{defense.flyingCount}</span>{/if}
+					{#if defense.hasBoss}<span class="threat-badge boss">{tr($locale, 'defense.prepBoss')}</span>{/if}
 					· {tr($locale, 'defense.incomingFrom', { dirs: dirNames(defense.spawnDirs) })}
 				</span>
 			</div>
 			<div class="defense-map-stats">
-				<span class="g-chip"><i class="g-coin-ic"></i><span class="g-num">{defense.coins}</span></span>
-				<span class="g-chip">
+				<span class={['g-chip', { pop: coinPop }]}><i class="g-coin-ic"></i><span class="g-num">{defense.coins}</span></span>
+				<span class={['g-chip', { danger: coreDanger }]}>
 					<i class="g-core-ic"></i><span class="g-num">{defense.coreHp}/{defense.coreMaxHp}</span>
 				</span>
 				<span class={['g-chip', { over: defense.elapsedSec > defense.targetRunSec }]}>
@@ -773,7 +794,7 @@
 					type="button"
 					class="g-icon-btn select-close"
 					aria-label="Close"
-					onclick={() => (selected = null)}>✕</button
+					onclick={() => (selected = null)}><svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
 				>
 			</div>
 			<div class="select-actions">
@@ -881,7 +902,7 @@
 		<div class="defense-panel-main">
 			<div class="defense-panel-col">
 	<!-- 건설 그룹: 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
-	<div class="defense-section">
+	<div class={['defense-section', 'defense-section--build', { 'guide-glow': !hasStructures, 'build-pop': buildPop }]}>
 		<div class="defense-section-title">{tr($locale, 'defense.sectionBuild')}</div>
 	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.sectionBuild')}>
 		{#each palette as item (item.tool)}
@@ -929,13 +950,9 @@
 			<span class="palette-label">{tr($locale, 'defense.toolSelect')}</span>
 		</button>
 		<button type="button" class="palette-btn rotate" onclick={rotate}>
-			<span class="palette-glyph" aria-hidden="true">⟳</span>
+			<svg class="palette-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5" /></svg>
 			<span class="palette-label">{tr($locale, 'defense.rotateWall')}</span>
-			<span class="palette-price rotate-glyph">
-				{(moving?.type === 'wall' ? moveOrientation : orientation) === 'horizontal'
-					? '━'
-					: '┃'}
-			</span>
+			<span class={['palette-price', 'orient-bar', { vertical: (moving?.type === 'wall' ? moveOrientation : orientation) === 'vertical' }]} aria-hidden="true"><i></i></span>
 		</button>
 		<button
 			type="button"
@@ -948,7 +965,7 @@
 				}
 			}}
 		>
-			<span class="palette-glyph" aria-hidden="true">↩</span>
+			<svg class="palette-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h9a7 7 0 0 1 0 14h-3" /></svg>
 			<span class="palette-label">{tr($locale, 'defense.undoBuild')}</span>
 		</button>
 	</div>
@@ -962,7 +979,7 @@
 					<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
 					<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
 					{#if zoom > 1}
-						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}>⟲</button>
+						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}><svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 3v5h5" /></svg></button>
 					{/if}
 				</div>
 			</div>
@@ -979,7 +996,7 @@
 		>
 			{tr($locale, 'defense.enterMap')}
 		</button>
-		<button type="button" class="g-btn g-btn--primary defense-start-btn" onclick={startRound}>
+		<button type="button" class={['g-btn', 'g-btn--primary', 'defense-start-btn', { 'guide-dim': !hasStructures }]} onclick={startRound}>
 			<span class="g-play-ic" aria-hidden="true"></span>
 			{tr($locale, 'defense.startRound', { wave: defense.wave })}
 		</button>
@@ -1360,7 +1377,7 @@
 	}
 	.palette-btn:disabled .palette-icon,
 	.palette-btn:disabled .palette-cursor,
-	.palette-btn:disabled .palette-glyph {
+	.palette-btn:disabled .palette-svg {
 		filter: grayscale(0.85);
 	}
 	.palette-btn.unaffordable .palette-price {
@@ -1383,12 +1400,6 @@
 		border-bottom: 6px solid transparent;
 		transform: rotate(38deg);
 		filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
-	}
-	.palette-glyph {
-		font-size: 1.15rem;
-		line-height: 1.15;
-		color: var(--g-cyan);
-		text-shadow: 0 0 8px rgba(25, 211, 255, 0.5);
 	}
 	.palette-label {
 		line-height: 1.1;
@@ -1423,11 +1434,6 @@
 		background: rgba(4, 12, 22, 0.7);
 		border-radius: 999px;
 		padding: 1px 5px;
-	}
-	.rotate-glyph {
-		font-size: 1rem;
-		line-height: 1;
-		color: var(--g-ink);
 	}
 
 	/* ── 보기 그룹: 줌 ── */
@@ -1625,5 +1631,215 @@
 		.defense-section {
 			padding: 7px 8px 8px;
 		}
+	}
+
+	/* ── 아케이드 표현: 네온 라인·컷 코너·종류별 색상 코딩 ─────────────── */
+	.defense-map-top,
+	.defense-command-panel {
+		background:
+			repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 4px),
+			linear-gradient(165deg, #12263f, #070f1c);
+	}
+	.defense-map-top {
+		border-bottom: 2px solid rgba(25, 211, 255, 0.65);
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(25, 211, 255, 0.35);
+	}
+	.defense-command-panel {
+		border-top: 2px solid rgba(25, 211, 255, 0.65);
+		box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.5), 0 -1px 0 rgba(25, 211, 255, 0.35);
+	}
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-command-panel {
+			border-top: none;
+			border-left: 2px solid rgba(25, 211, 255, 0.65);
+			box-shadow: -6px 0 18px rgba(0, 0, 0, 0.5), -1px 0 0 rgba(25, 211, 255, 0.35);
+		}
+	}
+	.defense-map-title strong {
+		font-style: italic;
+		letter-spacing: 0.06em;
+		background: linear-gradient(180deg, #d8ffe2, #3fe07c 70%);
+		-webkit-background-clip: text;
+		background-clip: text;
+		color: transparent;
+		filter: drop-shadow(0 0 8px rgba(63, 224, 124, 0.35));
+	}
+	.threat-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		margin-left: 6px;
+		padding: 1px 8px;
+		border-radius: 999px;
+		font-size: 0.7rem;
+		font-weight: 900;
+		vertical-align: 1px;
+	}
+	.threat-badge.flying {
+		color: #e3c2ff;
+		background: rgba(90, 40, 150, 0.55);
+		border: 1px solid rgba(187, 102, 255, 0.75);
+		box-shadow: 0 0 10px rgba(187, 102, 255, 0.4);
+	}
+	.threat-badge.boss {
+		color: #ffd9d4;
+		background: rgba(140, 30, 22, 0.6);
+		border: 1px solid rgba(255, 90, 77, 0.8);
+		animation: g-danger-pulse 0.9s ease-in-out infinite alternate;
+	}
+	.threat-dia {
+		width: 8px;
+		height: 8px;
+		transform: rotate(45deg);
+		background: #cc82ff;
+		border-radius: 2px;
+		box-shadow: 0 0 6px rgba(204, 130, 255, 0.9);
+	}
+	.defense-section {
+		background:
+			linear-gradient(135deg, rgba(25, 211, 255, 0.3) 0 10px, transparent 10px),
+			linear-gradient(180deg, rgba(16, 36, 60, 0.72), rgba(4, 12, 22, 0.6));
+		border: 1px solid rgba(140, 200, 240, 0.28);
+		border-radius: 12px;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 4px 14px rgba(0, 0, 0, 0.3);
+	}
+	.defense-section-title {
+		letter-spacing: 0.24em;
+		color: #9fe8ff;
+		text-shadow: 0 0 8px rgba(25, 211, 255, 0.45);
+	}
+	.defense-section-title::before {
+		content: '';
+		width: 7px;
+		height: 7px;
+		transform: rotate(45deg);
+		background: var(--g-cyan);
+		border-radius: 1.5px;
+		box-shadow: 0 0 7px rgba(25, 211, 255, 0.85);
+		flex: 0 0 auto;
+	}
+	.defense-section-title::after {
+		background: linear-gradient(90deg, rgba(25, 211, 255, 0.55), transparent);
+		box-shadow: 0 0 6px rgba(25, 211, 255, 0.35);
+	}
+	.defense-section--build.guide-glow {
+		animation: guide-glow 1.6s ease-in-out infinite alternate;
+	}
+	@keyframes guide-glow {
+		from { border-color: rgba(255, 211, 77, 0.35); box-shadow: 0 0 4px rgba(255, 211, 77, 0.15); }
+		to { border-color: rgba(255, 211, 77, 0.85); box-shadow: 0 0 18px rgba(255, 211, 77, 0.5); }
+	}
+	.defense-section--build.build-pop {
+		animation: build-pop 0.42s ease-out;
+	}
+	@keyframes build-pop {
+		0% { transform: scale(1); }
+		35% { transform: scale(1.025); box-shadow: 0 0 22px rgba(63, 224, 124, 0.55); }
+		100% { transform: scale(1); }
+	}
+	.palette-btn {
+		--kind: var(--g-cyan);
+		border-radius: 12px;
+		background:
+			radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--kind) 22%, transparent), transparent 60%),
+			linear-gradient(180deg, rgba(28, 54, 88, 0.95), rgba(9, 20, 38, 0.96));
+		box-shadow: 0 4px 0 rgba(3, 10, 20, 0.85), 0 8px 16px rgba(0, 0, 0, 0.4),
+			inset 0 1px 0 rgba(255, 255, 255, 0.18);
+	}
+	.palette-btn.ground { --kind: #ff8830; }
+	.palette-btn.antiair { --kind: #33ccff; }
+	.palette-btn.hybrid { --kind: #bb66ff; }
+	.palette-btn.wall { --kind: #9fc4e4; }
+	.palette-btn::after {
+		content: '';
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		top: 0;
+		height: 3px;
+		border-radius: 0 0 3px 3px;
+		background: var(--kind);
+		box-shadow: 0 0 8px var(--kind);
+		opacity: 0.9;
+	}
+	.palette-btn:active:not(:disabled) {
+		transform: translateY(3px) scale(0.97);
+		box-shadow: 0 1px 0 rgba(3, 10, 20, 0.85), 0 4px 10px rgba(0, 0, 0, 0.4);
+	}
+	.palette-btn.active {
+		transform: translateY(-1px);
+		border-color: var(--g-gold);
+		box-shadow: 0 4px 0 rgba(60, 42, 0, 0.9), 0 0 0 2px rgba(255, 211, 77, 0.9),
+			0 0 22px rgba(255, 211, 77, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+	}
+	.palette-btn.unaffordable { opacity: 0.58; }
+	.palette-btn.unaffordable .palette-icon {
+		filter: grayscale(0.65) drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55));
+	}
+	.palette-icon {
+		padding: 3px;
+		border-radius: 9px;
+		background: radial-gradient(circle at 50% 35%, rgba(190, 240, 255, 0.22), rgba(4, 12, 22, 0.55));
+		border: 1px solid color-mix(in srgb, var(--kind) 55%, transparent);
+		box-sizing: content-box;
+	}
+	.palette-price {
+		border: 1px solid rgba(255, 211, 77, 0.55);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 8px rgba(255, 211, 77, 0.18);
+	}
+	.palette-count {
+		color: #bdf3ff;
+		border: 1px solid rgba(25, 211, 255, 0.5);
+	}
+	.palette-svg, .ui-svg {
+		width: 22px;
+		height: 22px;
+		fill: none;
+		stroke: var(--g-cyan);
+		stroke-width: 2.4;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+		filter: drop-shadow(0 0 5px rgba(25, 211, 255, 0.55));
+	}
+	.ui-svg { width: 18px; height: 18px; stroke: var(--g-ink); }
+	.orient-bar { min-height: 20px; justify-content: center; }
+	.orient-bar i {
+		display: block;
+		width: 16px;
+		height: 4px;
+		border-radius: 2px;
+		background: var(--g-ink);
+		box-shadow: 0 0 6px rgba(140, 230, 255, 0.7);
+	}
+	.orient-bar.vertical i { width: 4px; height: 16px; }
+	.select-actions .g-btn--danger { margin-left: auto; }
+	.defense-select-panel {
+		background:
+			linear-gradient(135deg, rgba(255, 211, 77, 0.3) 0 10px, transparent 10px),
+			rgba(4, 12, 22, 0.6);
+		border: 1px solid rgba(255, 211, 77, 0.35);
+	}
+	.defense-start-btn { position: relative; }
+	.defense-start-btn::after {
+		content: '';
+		position: absolute;
+		inset: -4px;
+		border-radius: 20px;
+		border: 2px solid rgba(63, 224, 124, 0.75);
+		opacity: 0;
+		pointer-events: none;
+		animation: start-pulse 1.8s ease-out infinite;
+	}
+	@keyframes start-pulse {
+		0% { opacity: 0.75; transform: scale(0.99); }
+		70% { opacity: 0; transform: scale(1.045); }
+		100% { opacity: 0; transform: scale(1.045); }
+	}
+	.defense-start-btn.guide-dim { filter: saturate(0.55) brightness(0.88); }
+	.defense-start-btn.guide-dim::after { display: none; }
+	@media (prefers-reduced-motion: reduce) {
+		.defense-section--build.guide-glow,
+		.defense-start-btn::after,
+		.threat-badge.boss { animation: none; }
 	}
 </style>
