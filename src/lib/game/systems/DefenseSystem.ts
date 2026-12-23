@@ -546,6 +546,14 @@ export class DefenseSystem {
 	private ghostMats: THREE.MeshStandardMaterial[] = [];
 	private ghostRing: THREE.Mesh | null = null;
 	private ghostCell: THREE.Mesh | null = null;
+	/**
+	 * 선택 타워 공격범위 원 — 가이드 그룹과 분리된 영구 정적 링 하나만 쓴다.
+	 * 가이드 재구성(250ms 상태 emit 등)에 휘말려 링이 재생성/토글되지 않게 하고,
+	 * 애니메이션 없이 선택·위치·사거리가 바뀔 때만 한 번 갱신한다.
+	 */
+	private selectedRangeRing: THREE.Mesh | null = null;
+	private selectedRangeKey = '';
+	private ghostRingKey = '';
 	/** 경로를 따라 스폰→코어로 반복해 흐르는 레이저 펄스 */
 	private guidePulses: {
 		group: THREE.Group;
@@ -653,6 +661,47 @@ export class DefenseSystem {
 		return mesh;
 	}
 
+	/** 애니메이션 없는 정적 사거리 원 하나를 만든다 (불투명, 깊이 검사 없음) */
+	private makeStaticRangeRing(color: number): THREE.Mesh {
+		const mesh = new THREE.Mesh(
+			new THREE.RingGeometry(0.985, 1, 96),
+			new THREE.MeshBasicMaterial({
+				color,
+				side: THREE.DoubleSide,
+				depthTest: false,
+				depthWrite: false
+			})
+		);
+		mesh.rotation.x = -Math.PI / 2;
+		mesh.renderOrder = 9;
+		mesh.visible = false;
+		return mesh;
+	}
+
+	/** 선택 타워 사거리 원을 정적으로 표시/숨긴다. 값이 같으면 아무것도 건드리지 않는다. */
+	private syncSelectedRangeRing(): void {
+		if (!this.selectedRangeRing) {
+			this.selectedRangeRing = this.makeStaticRangeRing(0xffd34d);
+			this.scene.add(this.selectedRangeRing);
+		}
+		const sel = this.guideSelection;
+		const t = sel?.type === 'turret' ? this.turrets.find((x) => x.id === sel.id) : undefined;
+		if (!t) {
+			if (this.selectedRangeKey !== '') {
+				this.selectedRangeKey = '';
+				this.selectedRangeRing.visible = false;
+			}
+			return;
+		}
+		const range = this.effectiveRange(t);
+		const key = `${t.id}/${t.position.x}/${t.position.z}/${range}`;
+		if (key === this.selectedRangeKey) return;
+		this.selectedRangeKey = key;
+		this.selectedRangeRing.scale.setScalar(range);
+		this.selectedRangeRing.position.set(t.position.x, 0.12, t.position.z);
+		this.selectedRangeRing.visible = true;
+	}
+
 	setGuideSelection(sel: { type: 'turret' | 'wall' | 'core'; id: number } | null): void {
 		// 같은 선택이 다시 들어오면 가이드를 다시 만들지 않는다.
 		// (재구성 때마다 경로 펄스가 처음부터 다시 시작해 잔상처럼 보이는 것 방지)
@@ -670,6 +719,8 @@ export class DefenseSystem {
 		this.guideGroup.visible = false;
 		this.ghostGroup.visible = false;
 		if (this.ghost) this.ghost.group.visible = false;
+		if (this.selectedRangeRing) this.selectedRangeRing.visible = false;
+		this.selectedRangeKey = '';
 	}
 
 	/**
@@ -679,7 +730,9 @@ export class DefenseSystem {
 		if (!this.guideGroup.parent) this.scene.add(this.guideGroup);
 		if (!this.ghostGroup.parent) this.scene.add(this.ghostGroup);
 		this.guideGroup.visible = true;
-		this.ghostGroup.visible = true;
+		// ghostGroup 표시는 setGhost만 소유한다. 여기서 visible=true로 되돌리면
+		// 250ms 상태 emit마다 숨긴 고스트 사거리 링이 다시 나타나 껌뻑인다.
+		this.syncSelectedRangeRing();
 		const paths = this.expectedPaths(spawnDirs);
 		const sig = JSON.stringify([
 			spawnDirs.map((d) => d.toFixed(3)),
@@ -785,10 +838,9 @@ export class DefenseSystem {
 		} else if (sel?.type === 'turret') {
 			const t = this.turrets.find((x) => x.id === sel.id);
 			if (t) {
-				const range = this.effectiveRange(t);
-				// 사거리 링은 정적 표시. 얇으면 모바일 동적 해상도 변화에
-				// 앨리어싱으로 깜빡여 보여 두께와 불투명도를 올린다.
-				add(this.flatRing(t.position.x, t.position.z, range - 0.42, range, 0.12, 0xffd34d, 0.85));
+				// 공격범위 원은 syncSelectedRangeRing의 영구 정적 링이 따로 그린다.
+				// 가이드 재구성 때 링을 다시 만들면 깜빡임으로 보이므로 여기서는
+				// 타워 발밑 선택 하이라이트만 남긴다.
 				add(this.flatRing(t.position.x, t.position.z, 2.2, 2.85, 0.16, 0xffd34d, 0.95));
 			}
 		} else if (sel?.type === 'wall') {
@@ -894,6 +946,7 @@ export class DefenseSystem {
 		if (!payload) {
 			if (this.ghost) this.ghost.group.visible = false;
 			this.ghostGroup.visible = false;
+			this.ghostRingKey = '';
 			return;
 		}
 		this.ghostGroup.visible = true;
@@ -950,9 +1003,9 @@ export class DefenseSystem {
 				m.emissiveIntensity = 0.35;
 			}
 		}
-		// 사거리 링 (타워만)
+		// 사거리 링 (타워만) — 선택 링과 같은 영구 정적 링. 애니메이션 없음.
 		if (!this.ghostRing) {
-			this.ghostRing = this.flatRing(0, 0, 0.97, 1, 0.14, color, 0.8);
+			this.ghostRing = this.makeStaticRangeRing(color);
 			this.ghostGroup.add(this.ghostRing);
 		}
 		if (!this.ghostCell) {
@@ -965,11 +1018,15 @@ export class DefenseSystem {
 			this.ghostCell.renderOrder = 5;
 			this.ghostGroup.add(this.ghostCell);
 		}
-		const ringMat = this.ghostRing.material as THREE.MeshBasicMaterial;
-		ringMat.color.setHex(color);
-		this.ghostRing.visible = payload.kind !== 'wall' && payload.range > 0;
-		this.ghostRing.scale.setScalar(Math.max(0.01, payload.range));
-		this.ghostRing.position.set(payload.x, 0.14, payload.z);
+		const ringKey = `${payload.kind}/${payload.x}/${payload.z}/${payload.range}/${color}`;
+		if (ringKey !== this.ghostRingKey) {
+			this.ghostRingKey = ringKey;
+			const ringMat = this.ghostRing.material as THREE.MeshBasicMaterial;
+			ringMat.color.setHex(color);
+			this.ghostRing.visible = payload.kind !== 'wall' && payload.range > 0;
+			this.ghostRing.scale.setScalar(Math.max(0.01, payload.range));
+			this.ghostRing.position.set(payload.x, 0.14, payload.z);
+		}
 		const cellMat = this.ghostCell.material as THREE.MeshBasicMaterial;
 		cellMat.color.setHex(color);
 		this.ghostCell.position.set(payload.x, 0.11, payload.z);
