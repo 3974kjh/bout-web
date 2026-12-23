@@ -5,7 +5,6 @@
 	import {
 		DEFENSE,
 		defenseBuildCost,
-		defenseWallSegment,
 		snapDefensePlacement,
 		validateDefensePlacement,
 		type DefenseBuildKind,
@@ -15,9 +14,11 @@
 	import { turretSpriteUrl, wallSpriteUrl } from './defenseSprites';
 
 	/**
-	 * 라운드 대기 상태의 전체화면 2D 탑다운 맵 설치 모드.
+	 * 라운드 대기 상태의 설치 모드.
+	 * 실제 3D 인게임 씬을 직교 탑다운 카메라로 렌더한 화면 위에 UI만 얹는다.
 	 * 오른쪽 가운데 세로 팔레트(영역 내 스크롤)에서 항목을 고르고 맵을 탭/드래그해
-	 * 그 공간에 즉시 설치한다. 라운드 시작 버튼을 눌러야만 전투가 시작된다.
+	 * 그 공간에 즉시 설치하고, 설치된 벽/타워는 선택해 이동하거나 직접 드래그해 옮긴다.
+	 * 라운드 시작 버튼을 눌러야만 전투가 시작된다.
 	 */
 	let { defense, onPause }: { defense: DefenseHudState; onPause: () => void } = $props();
 
@@ -39,21 +40,16 @@
 	let dragWallCost = $state(0);
 	let lastBuiltId = $state<number | null>(null);
 	let pendingBuildPrevMaxId: number | null = null;
-
-	// 인게임 메쉬 썸네일 스프라이트 (종류/레벨별 캐시, 로드되면 다시 그린다)
-	const spriteImages = new Map<string, HTMLImageElement>();
-	let spriteTick = $state(0);
-	function spriteImage(url: string | null): HTMLImageElement | null {
-		if (!url) return null;
-		let img = spriteImages.get(url);
-		if (!img) {
-			img = new Image();
-			img.onload = () => spriteTick++;
-			img.src = url;
-			spriteImages.set(url, img);
-		}
-		return img.complete && img.naturalWidth > 0 ? img : null;
-	}
+	// 구조물 이동 (선택 패널 "이동" 버튼 → 목적지 탭, 또는 구조물 직접 드래그)
+	let moving = $state<{ type: 'turret' | 'wall'; id: number } | null>(null);
+	let moveOrientation = $state<DefenseWallOrientation>('horizontal');
+	let dragMove: {
+		type: 'turret' | 'wall';
+		id: number;
+		px: number;
+		py: number;
+		active: boolean;
+	} | null = null;
 
 	let canvas: HTMLCanvasElement | undefined = $state(undefined);
 	let wrap: HTMLDivElement | undefined = $state(undefined);
@@ -73,10 +69,19 @@
 		selected?.type === 'wall' ? (defense.walls.find((w) => w.id === selected!.id) ?? null) : null
 	);
 
-	// 선택한 구조물이 사라지면(회수/파괴) 선택 해제
+	const movingTurret = $derived(
+		moving?.type === 'turret' ? (defense.turrets.find((t) => t.id === moving!.id) ?? null) : null
+	);
+	const movingWall = $derived(
+		moving?.type === 'wall' ? (defense.walls.find((w) => w.id === moving!.id) ?? null) : null
+	);
+
+	// 선택/이동 중인 구조물이 사라지면(회수/파괴) 해제
 	$effect(() => {
 		if (selected?.type === 'turret' && !selectedTurret) selected = null;
 		if (selected?.type === 'wall' && !selectedWall) selected = null;
+		if (moving?.type === 'turret' && !movingTurret) moving = null;
+		if (moving?.type === 'wall' && !movingWall) moving = null;
 	});
 
 	// 설치 직후 새로 생긴 구조물 id를 잡아 되돌리기 대상으로 삼는다
@@ -139,12 +144,86 @@
 		};
 	}
 
-	// ── 그리기 ─────────────────────────────────────────────────────────────────
-	const TURRET_COLORS: Record<string, string> = {
-		ground: '#ff8830',
-		antiair: '#33ccff',
-		hybrid: '#bb66ff'
-	};
+	// ── 고스트/라벨 ────────────────────────────────────────────────────────────
+	// 맵 자체는 실제 3D 씬 탑다운 렌더가 보여주고, 여기 캔버스는 투명하게 두고
+	// 비용/불가 이유 라벨만 그린다. 고스트 메쉬·경로선·격자는 엔진(3D)이 그린다.
+	interface GhostInfo {
+		kind: DefenseBuildKind;
+		level: number;
+		evolved: 'ground' | 'air' | null;
+		x: number;
+		z: number;
+		orientation: DefenseWallOrientation;
+		valid: boolean;
+		range: number;
+		reason: string | null;
+		padIndex: number;
+	}
+
+	function ghostInfo(): GhostInfo | null {
+		if (!hover) return null;
+		if (moving) {
+			const kind: DefenseBuildKind = moving.type === 'wall' ? 'wall' : (movingTurret?.kind ?? 'ground');
+			if (moving.type === 'turret' && !movingTurret) return null;
+			if (moving.type === 'wall' && !movingWall) return null;
+			const orient = moving.type === 'wall' ? moveOrientation : orientation;
+			const snapped = snapDefensePlacement(kind, hover.x, hover.z, orient);
+			const reason = validateDefensePlacement(
+				kind,
+				snapped.x,
+				snapped.z,
+				orient,
+				defense.turrets,
+				defense.walls,
+				defense.coins,
+				{ ignoreId: moving.id, free: true }
+			);
+			let range = 0;
+			if (movingTurret) {
+				const base = movingTurret.range / (movingTurret.onPad ? DEFENSE.padRangeBonusMult : 1);
+				range = base * (snapped.padIndex >= 0 ? DEFENSE.padRangeBonusMult : 1);
+			}
+			return {
+				kind,
+				level: moving.type === 'wall' ? movingWall!.level : movingTurret!.level,
+				evolved: movingTurret?.evolved ?? null,
+				x: snapped.x,
+				z: snapped.z,
+				orientation: orient,
+				valid: reason === null,
+				range,
+				reason,
+				padIndex: snapped.padIndex
+			};
+		}
+		if (tool === 'select') return null;
+		const snapped = snapDefensePlacement(tool, hover.x, hover.z, orientation);
+		const reason = validateDefensePlacement(
+			tool,
+			snapped.x,
+			snapped.z,
+			orientation,
+			defense.turrets,
+			defense.walls,
+			defense.coins
+		);
+		return {
+			kind: tool,
+			level: 1,
+			evolved: null,
+			x: snapped.x,
+			z: snapped.z,
+			orientation,
+			valid: reason === null,
+			range:
+				tool === 'wall'
+					? 0
+					: DEFENSE.turrets[tool].range *
+						(snapped.padIndex >= 0 ? DEFENSE.padRangeBonusMult : 1),
+			reason,
+			padIndex: snapped.padIndex
+		};
+	}
 
 	function draw(): void {
 		if (!canvas || viewW < 10 || viewH < 10) return;
@@ -156,499 +235,98 @@
 			canvas.height = Math.round(viewH * dpr);
 		}
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.clearRect(0, 0, viewW, viewH);
+		const g = ghostInfo();
+		if (!g) return;
 		const { scale } = transform();
-		const P = (x: number, z: number) => toScreen(x, z);
-
-		// 배경
-		const grad = ctx.createRadialGradient(viewW / 2, viewH / 2, 40, viewW / 2, viewH / 2, viewW);
-		grad.addColorStop(0, '#16283c');
-		grad.addColorStop(1, '#0a1220');
-		ctx.fillStyle = grad;
-		ctx.fillRect(0, 0, viewW, viewH);
-
-		// 맵 경계 + 격자
-		const tl = P(-WORLD_HALF, -WORLD_HALF);
-		const br = P(WORLD_HALF, WORLD_HALF);
-		ctx.fillStyle = 'rgba(46, 74, 54, 0.35)';
-		ctx.fillRect(tl.sx, tl.sy, br.sx - tl.sx, br.sy - tl.sy);
-		ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-		ctx.lineWidth = 1.5;
-		ctx.strokeRect(tl.sx, tl.sy, br.sx - tl.sx, br.sy - tl.sy);
-		ctx.lineWidth = 1;
-		for (let v = -WORLD_HALF; v <= WORLD_HALF; v += DEFENSE.gridCell * 2) {
-			const major = v % 30 === 0;
-			ctx.strokeStyle = major ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.05)';
-			const a = P(v, -WORLD_HALF);
-			const b = P(v, WORLD_HALF);
-			ctx.beginPath();
-			ctx.moveTo(a.sx, a.sy);
-			ctx.lineTo(b.sx, b.sy);
-			ctx.stroke();
-			const c = P(-WORLD_HALF, v);
-			const d = P(WORLD_HALF, v);
-			ctx.beginPath();
-			ctx.moveTo(c.sx, c.sy);
-			ctx.lineTo(d.sx, d.sy);
-			ctx.stroke();
-		}
-
-		// 건설 가능 반경 / 스폰 링
-		const center = P(0, 0);
-		ctx.setLineDash([6, 5]);
-		ctx.strokeStyle = 'rgba(120, 220, 255, 0.4)';
+		const s = toScreen(g.x, g.z);
+		const color = g.valid ? '#5dff8f' : '#ff5544';
+		// 손가락에 가려지지 않게 비용/이동/불가 이유를 고스트 위쪽에 표시
+		const reasonKey = g.reason
+			? 'defense.fb' +
+				g.reason
+					.split('-')
+					.map((w) => w[0].toUpperCase() + w.slice(1))
+					.join('')
+			: '';
+		const label = !g.valid
+			? tr($locale, reasonKey)
+			: moving
+				? `${tr($locale, 'defense.moveFree')}${g.padIndex >= 0 ? ' · ' + tr($locale, 'defense.padBonus') : ''}`
+				: `●${defenseBuildCost(g.kind)}${g.padIndex >= 0 ? ' · ' + tr($locale, 'defense.padBonus') : ''}`;
+		ctx.font = '800 12px sans-serif';
+		ctx.textAlign = 'center';
+		const tw = ctx.measureText(label).width + 16;
+		const lx = Math.max(tw / 2 + 4, Math.min(viewW - paletteW() - tw / 2 - 4, s.sx));
+		const ly = Math.max(70, s.sy - Math.max(34, 4 * scale));
+		ctx.fillStyle = 'rgba(4, 12, 22, 0.88)';
 		ctx.beginPath();
-		ctx.arc(center.sx, center.sy, DEFENSE.maxBuildRadius * scale, 0, Math.PI * 2);
-		ctx.stroke();
-		ctx.strokeStyle = 'rgba(255, 90, 90, 0.35)';
-		ctx.beginPath();
-		ctx.arc(center.sx, center.sy, DEFENSE.spawnRingRadius * scale, 0, Math.PI * 2);
-		ctx.stroke();
-		ctx.setLineDash([]);
-		// 건설 가능 영역 옅은 틴트 + 중앙 광장
-		ctx.beginPath();
-		ctx.arc(center.sx, center.sy, DEFENSE.maxBuildRadius * scale, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(120, 220, 255, 0.045)';
+		ctx.roundRect(lx - tw / 2, ly - 12, tw, 22, 7);
 		ctx.fill();
-		ctx.beginPath();
-		ctx.arc(center.sx, center.sy, (DEFENSE.coreRadius + 4.5) * scale, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(90, 140, 180, 0.16)';
-		ctx.fill();
-		ctx.strokeStyle = 'rgba(140, 200, 240, 0.35)';
-		ctx.lineWidth = 1.2;
+		ctx.strokeStyle = color;
+		ctx.lineWidth = 1.4;
 		ctx.stroke();
-
-		// 비행 적 경로: 벽 무시 직선 (보라 점선)
-		if (defense.flyingCount > 0) {
-			for (const dir of defense.spawnDirs) {
-				const s = P(
-					Math.cos(dir) * DEFENSE.spawnRingRadius,
-					Math.sin(dir) * DEFENSE.spawnRingRadius
-				);
-				ctx.setLineDash([3, 7]);
-				ctx.strokeStyle = 'rgba(204, 130, 255, 0.9)';
-				ctx.lineWidth = 2.6;
-				ctx.beginPath();
-				ctx.moveTo(s.sx, s.sy);
-				ctx.lineTo(center.sx, center.sy);
-				ctx.stroke();
-				ctx.setLineDash([]);
-			}
-		}
-
-		// 지상 적 예상 진입 경로: 스폰 시작점 → (벽 우회) → 코어.
-		// 어두운 외곽선 + 굵은 밝은 선 + 진행 방향 화살촉으로 명확히.
-		for (const path of defense.paths) {
-			if (path.points.length < 2) continue;
-			const pts = path.points.map((pt) => P(pt.x, pt.z));
-			const trace = () => {
-				ctx.beginPath();
-				pts.forEach((s, i) => {
-					if (i === 0) ctx.moveTo(s.sx, s.sy);
-					else ctx.lineTo(s.sx, s.sy);
-				});
-			};
-			ctx.lineCap = 'round';
-			ctx.lineJoin = 'round';
-			ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
-			ctx.lineWidth = 6.5;
-			trace();
-			ctx.stroke();
-			ctx.strokeStyle = path.blocked ? '#ff4444' : '#ffd34d';
-			ctx.lineWidth = 3.4;
-			trace();
-			ctx.stroke();
-			ctx.lineCap = 'butt';
-			ctx.lineJoin = 'miter';
-			// 진행 방향 화살촉 (일정 간격)
-			ctx.fillStyle = path.blocked ? '#ff6666' : '#ffe27a';
-			let acc = 34;
-			for (let i = 1; i < pts.length; i++) {
-				const a = pts[i - 1];
-				const b = pts[i];
-				const segLen = Math.hypot(b.sx - a.sx, b.sy - a.sy);
-				if (segLen < 1) continue;
-				const ang = Math.atan2(b.sy - a.sy, b.sx - a.sx);
-				for (let d = acc; d < segLen; d += 64) {
-					const hx = a.sx + ((b.sx - a.sx) * d) / segLen;
-					const hy = a.sy + ((b.sy - a.sy) * d) / segLen;
-					ctx.save();
-					ctx.translate(hx, hy);
-					ctx.rotate(ang);
-					ctx.beginPath();
-					ctx.moveTo(7, 0);
-					ctx.lineTo(-5, -5);
-					ctx.lineTo(-5, 5);
-					ctx.closePath();
-					ctx.fill();
-					ctx.restore();
-				}
-				acc = (acc + segLen) % 64;
-			}
-			// 봉쇄 시 돌파 지점 X 표시
-			if (path.blocked) {
-				const end = pts[pts.length - 1];
-				ctx.strokeStyle = '#ff4444';
-				ctx.lineWidth = 3;
-				ctx.beginPath();
-				ctx.moveTo(end.sx - 8, end.sy - 8);
-				ctx.lineTo(end.sx + 8, end.sy + 8);
-				ctx.moveTo(end.sx + 8, end.sy - 8);
-				ctx.lineTo(end.sx - 8, end.sy + 8);
-				ctx.stroke();
-			}
-		}
-
-		// 스폰 시작점 마커: 빨간 링 + 코어 방향 화살표
-		for (const dir of defense.spawnDirs) {
-			const sx = Math.cos(dir) * DEFENSE.spawnRingRadius;
-			const sz = Math.sin(dir) * DEFENSE.spawnRingRadius;
-			const s = P(sx, sz);
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, 13, 0, Math.PI * 2);
-			ctx.fillStyle = 'rgba(255, 60, 60, 0.25)';
-			ctx.fill();
-			ctx.strokeStyle = '#ff5555';
-			ctx.lineWidth = 2.4;
-			ctx.stroke();
-			const ang = Math.atan2(-Math.sin(dir), -Math.cos(dir));
-			ctx.save();
-			ctx.translate(s.sx, s.sy);
-			ctx.rotate(ang);
-			ctx.fillStyle = '#ff5555';
-			ctx.beginPath();
-			ctx.moveTo(10, 0);
-			ctx.lineTo(-6, -6.5);
-			ctx.lineTo(-6, 6.5);
-			ctx.closePath();
-			ctx.fill();
-			ctx.restore();
-		}
-
-		// 건설 패드
-		for (const pad of defense.pads) {
-			const s = P(pad.x, pad.z);
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, DEFENSE.padRadius * scale, 0, Math.PI * 2);
-			ctx.fillStyle = pad.occupied ? 'rgba(255,170,51,0.08)' : 'rgba(255,170,51,0.2)';
-			ctx.fill();
-			ctx.strokeStyle = pad.occupied ? 'rgba(255,170,51,0.35)' : '#ffaa33';
-			ctx.lineWidth = 1.6;
-			ctx.stroke();
-			if (!pad.occupied) {
-				ctx.fillStyle = '#ffcf87';
-				ctx.font = `700 ${Math.max(9, 3.2 * scale)}px sans-serif`;
-				ctx.textAlign = 'center';
-				ctx.fillText('+25%', s.sx, s.sy + 3);
-			}
-		}
-
-		// 선택 타워 사거리
-		if (selectedTurret) {
-			const s = P(selectedTurret.x, selectedTurret.z);
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, selectedTurret.range * scale, 0, Math.PI * 2);
-			ctx.fillStyle = 'rgba(255, 211, 77, 0.07)';
-			ctx.fill();
-			ctx.strokeStyle = 'rgba(255, 211, 77, 0.65)';
-			ctx.lineWidth = 1.4;
-			ctx.stroke();
-		}
-
-		// 벽 — 인게임 벽 메쉬 스프라이트를 세그먼트 방향으로 회전해 그린다
-		for (const w of defense.walls) {
-			const a = P(w.ax, w.az);
-			const b = P(w.bx, w.bz);
-			const isSel = selected?.type === 'wall' && selected.id === w.id;
-			const mid0 = P((w.ax + w.bx) / 2, (w.az + w.bz) / 2);
-			const segLen = Math.hypot(b.sx - a.sx, b.sy - a.sy);
-			if (isSel) {
-				ctx.lineCap = 'round';
-				ctx.strokeStyle = '#ffd34d';
-				ctx.lineWidth = Math.max(10, 2.2 * scale);
-				ctx.beginPath();
-				ctx.moveTo(a.sx, a.sy);
-				ctx.lineTo(b.sx, b.sy);
-				ctx.stroke();
-				ctx.lineCap = 'butt';
-			}
-			const wallImg = spriteImage(wallSpriteUrl(w.level));
-			if (wallImg) {
-				ctx.save();
-				ctx.translate(mid0.sx, mid0.sy);
-				ctx.rotate(Math.atan2(b.sy - a.sy, b.sx - a.sx));
-				const h = Math.max(16, segLen * 0.62);
-				if (w.hpRatio < 0.45) ctx.globalAlpha = 0.82;
-				ctx.drawImage(wallImg, -segLen / 2, -h / 2, segLen, h);
-				ctx.globalAlpha = 1;
-				ctx.restore();
-			} else {
-				ctx.lineCap = 'round';
-				ctx.strokeStyle = w.hpRatio < 0.45 ? '#c0503c' : '#7fa8c9';
-				ctx.lineWidth = Math.max(4, (0.8 + w.level * 0.35) * scale);
-				ctx.beginPath();
-				ctx.moveTo(a.sx, a.sy);
-				ctx.lineTo(b.sx, b.sy);
-				ctx.stroke();
-				ctx.lineCap = 'butt';
-			}
-			// 레벨 핍
-			const mid = P((w.ax + w.bx) / 2, (w.az + w.bz) / 2);
-			ctx.fillStyle = '#fff';
-			for (let i = 0; i < w.level; i++) {
-				ctx.beginPath();
-				ctx.arc(mid.sx + (i - (w.level - 1) / 2) * 7, mid.sy - 8, 2.2, 0, Math.PI * 2);
-				ctx.fill();
-			}
-			if (w.hpRatio < 0.999) {
-				ctx.fillStyle = 'rgba(0,0,0,0.55)';
-				ctx.fillRect(mid.sx - 14, mid.sy + 5, 28, 4);
-				ctx.fillStyle = w.hpRatio < 0.45 ? '#ff6655' : '#7dd87d';
-				ctx.fillRect(mid.sx - 14, mid.sy + 5, 28 * w.hpRatio, 4);
-			}
-		}
-		ctx.lineCap = 'butt';
-
-		// 완전 봉쇄 시 적이 부술 벽 강조 (빨간 글로우)
-		for (const path of defense.paths) {
-			if (!path.breakthrough) continue;
-			const a = P(path.breakthrough.ax, path.breakthrough.az);
-			const b = P(path.breakthrough.bx, path.breakthrough.bz);
-			ctx.lineCap = 'round';
-			ctx.strokeStyle = 'rgba(255, 60, 60, 0.45)';
-			ctx.lineWidth = Math.max(11, 2.6 * scale);
-			ctx.beginPath();
-			ctx.moveTo(a.sx, a.sy);
-			ctx.lineTo(b.sx, b.sy);
-			ctx.stroke();
-			ctx.strokeStyle = '#ff4444';
-			ctx.lineWidth = 3;
-			ctx.beginPath();
-			ctx.moveTo(a.sx, a.sy);
-			ctx.lineTo(b.sx, b.sy);
-			ctx.stroke();
-			ctx.lineCap = 'butt';
-		}
-
-		// 타워
-		for (const t of defense.turrets) {
-			const s = P(t.x, t.z);
-			const r = Math.max(7, 1.7 * scale);
-			const isSel = selected?.type === 'turret' && selected.id === t.id;
-			if (t.onPad) {
-				ctx.beginPath();
-				ctx.arc(s.sx, s.sy, r + 4, 0, Math.PI * 2);
-				ctx.strokeStyle = '#ffaa33';
-				ctx.lineWidth = 2;
-				ctx.stroke();
-			}
-			if (isSel) {
-				ctx.beginPath();
-				ctx.arc(s.sx, s.sy, r + 7, 0, Math.PI * 2);
-				ctx.strokeStyle = '#ffd34d';
-				ctx.lineWidth = 2.6;
-				ctx.stroke();
-			}
-			// 인게임 타워 메쉬 스프라이트 (종류/레벨/진화 반영)
-			const turretImg = spriteImage(turretSpriteUrl(t.kind, t.level, t.evolved));
-			if (turretImg) {
-				const size = Math.max(34, 5.6 * scale);
-				ctx.drawImage(turretImg, s.sx - size / 2, s.sy - size / 2, size, size);
-			} else {
-				ctx.beginPath();
-				ctx.arc(s.sx, s.sy, r, 0, Math.PI * 2);
-				ctx.fillStyle = TURRET_COLORS[t.kind];
-				ctx.fill();
-				ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-				ctx.lineWidth = 1.6;
-				ctx.stroke();
-			}
-			ctx.fillStyle = '#fff';
-			for (let i = 0; i < t.level; i++) {
-				ctx.beginPath();
-				ctx.arc(s.sx + (i - (t.level - 1) / 2) * 7, s.sy - r - 5, 2.2, 0, Math.PI * 2);
-				ctx.fill();
-			}
-		}
-
-		// 코어
-		{
-			const s = center;
-			const r = DEFENSE.coreRadius * scale;
-			const isSel = selected?.type === 'core';
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, r + 5, 0, Math.PI * 2);
-			ctx.fillStyle = 'rgba(0, 213, 255, 0.16)';
-			ctx.fill();
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, r, 0, Math.PI * 2);
-			ctx.fillStyle = '#0e5a73';
-			ctx.fill();
-			ctx.strokeStyle = isSel ? '#ffd34d' : '#00d5ff';
-			ctx.lineWidth = isSel ? 3.4 : 2.4;
-			ctx.stroke();
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, r * 0.42, 0, Math.PI * 2);
-			ctx.fillStyle = '#66eaff';
-			ctx.fill();
-			// HP 아크
-			ctx.beginPath();
-			ctx.arc(
-				s.sx,
-				s.sy,
-				r + 9,
-				-Math.PI / 2,
-				-Math.PI / 2 + (defense.coreHp / defense.coreMaxHp) * Math.PI * 2
-			);
-			ctx.strokeStyle = defense.coreHp / defense.coreMaxHp < 0.3 ? '#ff6655' : '#7dd87d';
-			ctx.lineWidth = 3.4;
-			ctx.stroke();
-			// 코어 라벨 + HP
-			ctx.font = '800 12px sans-serif';
-			ctx.textAlign = 'center';
-			const coreLabel = `${tr($locale, 'defense.core')} ${defense.coreHp}/${defense.coreMaxHp}`;
-			const cw = ctx.measureText(coreLabel).width + 14;
-			ctx.fillStyle = 'rgba(4, 16, 28, 0.85)';
-			ctx.beginPath();
-			ctx.roundRect(s.sx - cw / 2, s.sy + r + 12, cw, 20, 6);
-			ctx.fill();
-			ctx.fillStyle = '#bff1ff';
-			ctx.fillText(coreLabel, s.sx, s.sy + r + 26);
-		}
-
-		// 메카 위치
-		{
-			const s = P(defense.player.x, defense.player.z);
-			ctx.beginPath();
-			ctx.arc(s.sx, s.sy, 5, 0, Math.PI * 2);
-			ctx.fillStyle = '#ffffff';
-			ctx.fill();
-			ctx.strokeStyle = '#223';
-			ctx.lineWidth = 1.6;
-			ctx.stroke();
-		}
-
-		// 설치 미리보기
-		if (tool !== 'select' && hover) {
-			const snapped = snapDefensePlacement(tool, hover.x, hover.z, orientation);
-			const reason = validateDefensePlacement(
-				tool,
-				snapped.x,
-				snapped.z,
-				orientation,
-				defense.turrets,
-				defense.walls,
-				defense.coins
-			);
-			const ok = reason === null;
-			const color = ok ? '#5dff8f' : '#ff5544';
-			const s = P(snapped.x, snapped.z);
-			// 스냅 셀 하이라이트
-			const cellPx = DEFENSE.gridCell * scale;
-			ctx.fillStyle = ok ? 'rgba(93,255,143,0.16)' : 'rgba(255,85,68,0.16)';
-			ctx.fillRect(s.sx - cellPx / 2, s.sy - cellPx / 2, cellPx, cellPx);
-			ctx.strokeStyle = color;
-			ctx.lineWidth = 1.6;
-			ctx.strokeRect(s.sx - cellPx / 2, s.sy - cellPx / 2, cellPx, cellPx);
-			if (tool === 'wall') {
-				const seg = defenseWallSegment(snapped.x, snapped.z, orientation);
-				const a = P(seg.ax, seg.az);
-				const b = P(seg.bx, seg.bz);
-				const wallImg = spriteImage(wallSpriteUrl(1));
-				if (wallImg) {
-					const segLen = Math.hypot(b.sx - a.sx, b.sy - a.sy);
-					ctx.save();
-					ctx.translate(s.sx, s.sy);
-					ctx.rotate(Math.atan2(b.sy - a.sy, b.sx - a.sx));
-					ctx.globalAlpha = 0.85;
-					const h = Math.max(16, segLen * 0.62);
-					ctx.drawImage(wallImg, -segLen / 2, -h / 2, segLen, h);
-					ctx.globalAlpha = 1;
-					ctx.restore();
-				} else {
-					ctx.lineCap = 'round';
-					ctx.strokeStyle = color;
-					ctx.globalAlpha = 0.75;
-					ctx.lineWidth = Math.max(5, 1.15 * scale);
-					ctx.beginPath();
-					ctx.moveTo(a.sx, a.sy);
-					ctx.lineTo(b.sx, b.sy);
-					ctx.stroke();
-					ctx.globalAlpha = 1;
-					ctx.lineCap = 'butt';
-				}
-			} else {
-				const range =
-					DEFENSE.turrets[tool].range *
-					(snapped.padIndex >= 0 ? DEFENSE.padRangeBonusMult : 1);
-				ctx.beginPath();
-				ctx.arc(s.sx, s.sy, range * scale, 0, Math.PI * 2);
-				ctx.fillStyle = ok ? 'rgba(93,255,143,0.07)' : 'rgba(255,85,68,0.07)';
-				ctx.fill();
-				ctx.strokeStyle = color;
-				ctx.lineWidth = 1.4;
-				ctx.stroke();
-				const ghostImg = spriteImage(turretSpriteUrl(tool, 1, null));
-				if (ghostImg) {
-					const size = Math.max(34, 5.6 * scale);
-					ctx.globalAlpha = 0.9;
-					ctx.drawImage(ghostImg, s.sx - size / 2, s.sy - size / 2, size, size);
-					ctx.globalAlpha = 1;
-				} else {
-					ctx.beginPath();
-					ctx.arc(s.sx, s.sy, Math.max(7, 1.7 * scale), 0, Math.PI * 2);
-					ctx.fillStyle = TURRET_COLORS[tool];
-					ctx.globalAlpha = 0.8;
-					ctx.fill();
-					ctx.globalAlpha = 1;
-				}
-				ctx.beginPath();
-				ctx.arc(s.sx, s.sy, Math.max(9, 2 * scale), 0, Math.PI * 2);
-				ctx.strokeStyle = color;
-				ctx.lineWidth = 2;
-				ctx.stroke();
-			}
-			// 손가락에 가려지지 않게 비용/불가 이유를 미리보기 위쪽에 표시
-			const reasonKey = reason
-				? 'defense.fb' +
-					reason
-						.split('-')
-						.map((w) => w[0].toUpperCase() + w.slice(1))
-						.join('')
-				: '';
-			const label = ok
-				? `●${defenseBuildCost(tool)}${snapped.padIndex >= 0 ? ' · ' + tr($locale, 'defense.padBonus') : ''}`
-				: tr($locale, reasonKey);
-			ctx.font = '800 12px sans-serif';
-			ctx.textAlign = 'center';
-			const tw = ctx.measureText(label).width + 16;
-			const lx = Math.max(tw / 2 + 4, Math.min(viewW - paletteW() - tw / 2 - 4, s.sx));
-			const ly = Math.max(70, s.sy - Math.max(30, 3.4 * scale));
-			ctx.fillStyle = 'rgba(4, 12, 22, 0.88)';
-			ctx.beginPath();
-			ctx.roundRect(lx - tw / 2, ly - 12, tw, 22, 7);
-			ctx.fill();
-			ctx.strokeStyle = color;
-			ctx.lineWidth = 1.4;
-			ctx.stroke();
-			ctx.fillStyle = ok ? '#c9ffd8' : '#ffb3a8';
-			ctx.fillText(label, lx, ly + 3);
-		}
+		ctx.fillStyle = g.valid ? '#c9ffd8' : '#ffb3a8';
+		ctx.fillText(label, lx, ly + 3);
 	}
 
 	$effect(() => {
-		// 상태/선택/호버/크기 변화 시 다시 그린다
 		void defense;
 		void tool;
 		void orientation;
-		void selected;
+		void moveOrientation;
+		void moving;
 		void hover;
 		void viewW;
 		void viewH;
 		void zoom;
 		void panX;
 		void panY;
-		void spriteTick;
 		draw();
+	});
+
+	// 탑다운 카메라 동기화 (줌/팬/크기)
+	$effect(() => {
+		if (viewW < 10 || viewH < 10) return;
+		const t = transform();
+		EventBus.emit('defense-map-view', {
+			scale: t.scale,
+			cx: t.cx,
+			cy: t.cy,
+			viewW,
+			viewH
+		});
+	});
+
+	// 고스트 메쉬 (엔진 3D) 동기화
+	$effect(() => {
+		void defense;
+		void tool;
+		void orientation;
+		void moveOrientation;
+		void moving;
+		void hover;
+		const g = ghostInfo();
+		EventBus.emit(
+			'defense-map-hover',
+			g
+				? {
+						kind: g.kind,
+						level: g.level,
+						evolved: g.evolved,
+						x: g.x,
+						z: g.z,
+						orientation: g.orientation,
+						valid: g.valid,
+						range: g.range
+					}
+				: null
+		);
+	});
+
+	// 선택 하이라이트 (엔진 3D) 동기화
+	$effect(() => {
+		EventBus.emit('defense-map-select', selected);
 	});
 
 	onMount(() => {
@@ -660,11 +338,12 @@
 		});
 		if (wrap) ro.observe(wrap);
 		const onKey = (e: KeyboardEvent) => {
-			if (e.code === 'Digit1') tool = 'select';
-			else if (e.code === 'Digit2') tool = 'ground';
-			else if (e.code === 'Digit3') tool = 'antiair';
-			else if (e.code === 'Digit4') tool = 'hybrid';
-			else if (e.code === 'Digit5') tool = 'wall';
+			if (e.code === 'Escape' && moving) cancelMove();
+			else if (e.code === 'Digit1') { cancelMove(); tool = 'select'; }
+			else if (e.code === 'Digit2') { cancelMove(); tool = 'ground'; }
+			else if (e.code === 'Digit3') { cancelMove(); tool = 'antiair'; }
+			else if (e.code === 'Digit4') { cancelMove(); tool = 'hybrid'; }
+			else if (e.code === 'Digit5') { cancelMove(); tool = 'wall'; }
 			else if (e.code === 'KeyR') rotate();
 			else if (
 				e.code === 'Enter' &&
@@ -745,14 +424,66 @@
 		});
 	}
 
+	function beginMove(type: 'turret' | 'wall', id: number): void {
+		tool = 'select';
+		selected = { type, id };
+		moving = { type, id };
+		if (type === 'wall') {
+			const w = defense.walls.find((x) => x.id === id);
+			if (w) {
+				moveOrientation =
+					Math.abs(w.bx - w.ax) >= Math.abs(w.bz - w.az) ? 'horizontal' : 'vertical';
+				hover = { x: (w.ax + w.bx) / 2, z: (w.az + w.bz) / 2 };
+			}
+		} else {
+			const t = defense.turrets.find((x) => x.id === id);
+			if (t) hover = { x: t.x, z: t.z };
+		}
+	}
+
+	function cancelMove(): void {
+		moving = null;
+		dragMove = null;
+	}
+
+	/** 이동 확정 시도. 성공하면 true. 실패 시 이유 피드백 후 이동 모드 유지(버튼 방식) */
+	function tryDropMove(): boolean {
+		if (!moving || !hover) return false;
+		const g = ghostInfo();
+		if (!g) return false;
+		if (!g.valid) {
+			if (g.reason) EventBus.emit('defense-feedback', { kind: g.reason });
+			return false;
+		}
+		EventBus.emit('defense-move', {
+			id: moving.id,
+			x: g.x,
+			z: g.z,
+			orientation: g.orientation
+		});
+		moving = null;
+		dragMove = null;
+		return true;
+	}
+
 	function onPointerDown(e: PointerEvent): void {
 		if (!canvas) return;
 		canvas.setPointerCapture(e.pointerId);
 		const w = toWorld(e);
+		// 이동 모드(버튼 방식): 목적지 탭으로 확정. 실패하면 이유를 알리고 유지
+		if (moving && !dragMove?.active) {
+			hover = w;
+			tryDropMove();
+			return;
+		}
 		hover = w;
 		const hit = hitTest(w.x, w.z);
 		if (hit && tool === 'select') {
 			selected = hit;
+			// 구조물을 끌면 이동, 그냥 탭하면 선택 (팬은 빈 곳 드래그와 구분)
+			if (hit.type === 'turret' || hit.type === 'wall') {
+				dragMove = { type: hit.type, id: hit.id, px: e.clientX, py: e.clientY, active: false };
+			}
 			return;
 		}
 		if (tool === 'select') {
@@ -778,6 +509,15 @@
 	function onPointerMove(e: PointerEvent): void {
 		const w = toWorld(e);
 		hover = w;
+		if (dragMove && !dragMove.active) {
+			if (Math.hypot(e.clientX - dragMove.px, e.clientY - dragMove.py) > 10) {
+				dragMove.active = true;
+				beginMove(dragMove.type, dragMove.id);
+				hover = w;
+			}
+			return;
+		}
+		if (dragMove?.active) return; // 고스트가 손가락을 따라간다
 		if (panStart) {
 			const dx = e.clientX - panStart.px;
 			const dy = e.clientY - panStart.py;
@@ -799,6 +539,13 @@
 	}
 
 	function onPointerUp(): void {
+		if (dragMove?.active) {
+			// 드래그 드롭: 불가능한 자리면 원래 위치 유지 + 이유 피드백
+			if (!tryDropMove()) cancelMove();
+			dragMove = null;
+			return;
+		}
+		dragMove = null;
 		if (panStart && !panStart.moved) {
 			selected = null;
 			// 조용히 아무 일도 안 일어나는 경로 방지 — 항목 선택을 안내
@@ -811,11 +558,26 @@
 		dragWallCost = 0;
 	}
 
+	function onPointerCancel(): void {
+		if (dragMove?.active) cancelMove();
+		dragMove = null;
+		panStart = null;
+		draggingWall = false;
+		lastWallKey = '';
+		dragWallCount = 0;
+		dragWallCost = 0;
+	}
+
 	function rotate(): void {
-		orientation = orientation === 'horizontal' ? 'vertical' : 'horizontal';
+		if (moving?.type === 'wall') {
+			moveOrientation = moveOrientation === 'horizontal' ? 'vertical' : 'horizontal';
+		} else {
+			orientation = orientation === 'horizontal' ? 'vertical' : 'horizontal';
+		}
 	}
 
 	function startRound(): void {
+		cancelMove();
 		EventBus.emit('defense-start-round');
 	}
 
@@ -853,7 +615,7 @@
 		onpointerdown={onPointerDown}
 		onpointermove={onPointerMove}
 		onpointerup={onPointerUp}
-		onpointercancel={onPointerUp}
+		onpointercancel={onPointerCancel}
 		onpointerleave={() => (hover = null)}
 	></canvas>
 
@@ -905,7 +667,7 @@
 				type="button"
 				class={['palette-btn', item.cls, { active: tool === item.tool }]}
 				disabled={paletteDisabled(item.tool)}
-				onclick={() => (tool = item.tool)}
+				onclick={() => { cancelMove(); tool = item.tool; }}
 			>
 				{#if item.tool === 'wall' && wallSpriteUrl(1)}
 					<img class="palette-icon" src={wallSpriteUrl(1)} alt="" draggable="false" />
@@ -929,7 +691,9 @@
 		<button type="button" class="palette-btn rotate" onclick={rotate}>
 			<span class="palette-label">{tr($locale, 'defense.rotateWall')}</span>
 			<span class="palette-price rotate-glyph">
-				{orientation === 'horizontal' ? '━' : '┃'}
+				{(moving?.type === 'wall' ? moveOrientation : orientation) === 'horizontal'
+					? '━'
+					: '┃'}
 			</span>
 		</button>
 		<button
@@ -963,8 +727,19 @@
 		</div>
 	{/if}
 
+	<!-- 이동 모드 배너 -->
+	{#if moving}
+		<div class="defense-move-banner">
+			<span>{tr($locale, 'defense.moveHint')}</span>
+			{#if moving.type === 'wall'}
+				<button type="button" onclick={rotate}>{tr($locale, 'defense.rotateWall')}</button>
+			{/if}
+			<button type="button" onclick={cancelMove}>{tr($locale, 'defense.moveCancel')}</button>
+		</div>
+	{/if}
+
 	<!-- 선택 패널 -->
-	{#if selectedTurret || selectedWall || selected?.type === 'core'}
+	{#if !moving && (selectedTurret || selectedWall || selected?.type === 'core')}
 		<div class="defense-select-panel">
 			{#if selected?.type === 'core'}
 				<strong>{tr($locale, 'defense.core')} {defense.coreHp}/{defense.coreMaxHp}</strong>
@@ -1022,6 +797,9 @@
 						{tr($locale, 'defense.evolveAir')} ●{DEFENSE.evolution.cost}
 					</button>
 				{/if}
+				<button type="button" onclick={() => beginMove('turret', selectedTurret!.id)}>
+					{tr($locale, 'defense.move')}
+				</button>
 				<button
 					type="button"
 					onclick={() => EventBus.emit('defense-reclaim', { id: selectedTurret!.id })}
@@ -1043,6 +821,9 @@
 						{tr($locale, 'defense.upgrade')} ●{selectedWall.nextUpgradeCost}
 					</button>
 				{/if}
+				<button type="button" onclick={() => beginMove('wall', selectedWall!.id)}>
+					{tr($locale, 'defense.move')}
+				</button>
 				<button
 					type="button"
 					onclick={() => EventBus.emit('defense-reclaim', { id: selectedWall!.id })}
@@ -1059,7 +840,10 @@
 		<button
 			type="button"
 			class="defense-mode-btn"
-			onclick={() => EventBus.emit('defense-view-mode', { view: 'enter' })}
+			onclick={() => {
+				cancelMove();
+				EventBus.emit('defense-view-mode', { view: 'enter' });
+			}}
 		>
 			{tr($locale, 'defense.enterMap')}
 		</button>
@@ -1077,7 +861,8 @@
 		/* .hud 가 pointer-events:none 이라 명시하지 않으면 캔버스/팔레트 탭이 통과한다 */
 		pointer-events: auto;
 		overflow: hidden;
-		background: #0a1220;
+		/* 실제 3D 씬 탑다운 렌더가 비쳐 보이게 투명 */
+		background: transparent;
 		touch-action: none;
 		user-select: none;
 		-webkit-user-select: none;
@@ -1295,6 +1080,35 @@
 	.palette-count {
 		color: rgba(207, 233, 255, 0.75);
 		font-size: 0.66rem;
+	}
+	.defense-move-banner {
+		position: absolute;
+		left: 50%;
+		transform: translateX(-50%);
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		max-width: min(86vw, 480px);
+		background: rgba(6, 14, 24, 0.92);
+		border: 1.5px solid #5dff8f;
+		border-radius: 999px;
+		padding: 8px 14px;
+		color: #eafff0;
+		font-size: 0.82rem;
+		font-weight: 700;
+		white-space: nowrap;
+	}
+	.defense-move-banner button {
+		border: 1px solid rgba(160, 255, 190, 0.6);
+		background: rgba(16, 48, 28, 0.95);
+		color: #eafff0;
+		border-radius: 999px;
+		padding: 6px 12px;
+		font-size: 0.78rem;
+		font-weight: 800;
+		cursor: pointer;
+		touch-action: manipulation;
 	}
 	.defense-select-panel {
 		position: absolute;

@@ -401,14 +401,16 @@ export function validateDefensePlacement(
 	orientation: DefenseWallOrientation,
 	turrets: readonly DefenseTurretDesc[],
 	walls: readonly DefenseWallDesc[],
-	coins: number
+	coins: number,
+	opts?: { ignoreId?: number; free?: boolean }
 ): DefensePlacementReason | null {
-	if (coins < defenseBuildCost(kind)) return 'insufficient';
+	// 이동(free)은 코인·상한 검사를 건너뛰고, 자기 자신(ignoreId)은 겹침으로 치지 않는다
+	if (!opts?.free && coins < defenseBuildCost(kind)) return 'insufficient';
 	if (Math.hypot(x, z) < DEFENSE.minCoreBuildDistance) return 'too-close-core';
 	if (Math.hypot(x, z) > DEFENSE.maxBuildRadius) return 'too-far';
 
 	if (kind === 'wall') {
-		if (walls.length >= DEFENSE.maxWalls) return 'cap';
+		if (!opts?.free && walls.length >= DEFENSE.maxWalls) return 'cap';
 		const seg = defenseWallSegment(x, z, orientation);
 		// 벽 양 끝도 코어/건설 반경을 침범하면 안 된다
 		for (const [ex, ez] of [
@@ -419,6 +421,7 @@ export function validateDefensePlacement(
 			if (Math.hypot(ex, ez) > DEFENSE.maxBuildRadius) return 'too-far';
 		}
 		for (const w of walls) {
+			if (w.id === opts?.ignoreId) continue;
 			if (segmentsCross(seg, w)) return 'spacing';
 			const { distSq, endpointTouch } = segmentSegmentDistSq(seg, w);
 			if (distSq < DEFENSE.minWallSegmentGap ** 2 && !endpointTouch) return 'spacing';
@@ -428,23 +431,31 @@ export function validateDefensePlacement(
 			}
 		}
 		for (const t of turrets) {
+			if (t.id === opts?.ignoreId) continue;
 			const { distSq } = pointSegmentDistSq(t.x, t.z, seg.ax, seg.az, seg.bx, seg.bz);
 			if (distSq < DEFENSE.minTurretWallGap ** 2) return 'spacing';
 		}
 		return null;
 	}
 
-	if (turrets.length >= DEFENSE.maxTurrets) return 'cap';
+	if (!opts?.free && turrets.length >= DEFENSE.maxTurrets) return 'cap';
 	const padIdx = DEFENSE.pads.findIndex(
 		(p) => Math.hypot(x - p.x, z - p.z) < 0.5
 	);
-	if (padIdx >= 0 && turrets.some((t) => t.onPad && Math.hypot(t.x - x, t.z - z) < 0.5)) {
+	if (
+		padIdx >= 0 &&
+		turrets.some(
+			(t) => t.id !== opts?.ignoreId && t.onPad && Math.hypot(t.x - x, t.z - z) < 0.5
+		)
+	) {
 		return 'pad-occupied';
 	}
 	for (const t of turrets) {
+		if (t.id === opts?.ignoreId) continue;
 		if (Math.hypot(t.x - x, t.z - z) < DEFENSE.minTurretSpacing) return 'spacing';
 	}
 	for (const w of walls) {
+		if (w.id === opts?.ignoreId) continue;
 		const { distSq } = pointSegmentDistSq(x, z, w.ax, w.az, w.bx, w.bz);
 		if (distSq < DEFENSE.minTurretWallGap ** 2) return 'spacing';
 	}

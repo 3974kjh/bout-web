@@ -31,6 +31,7 @@ export type DefenseFeedback =
 	| 'waiting-only'
 	| 'pad-occupied'
 	| 'upgraded'
+	| 'moved'
 	| 'max-level'
 	| 'no-target';
 
@@ -481,6 +482,489 @@ export class DefenseSystem {
 		return true;
 	}
 
+
+	/**
+	 * 설치된 벽/타워 이동 — 대기 상태 재배치는 무료.
+	 * 레벨·체력·진화·투자액은 유지되고, 패드 보너스는 새 위치 기준으로 재계산된다.
+	 */
+	tryMoveById(
+		id: number,
+		x: number,
+		z: number,
+		orientation: DefenseWallOrientation,
+		groundYAt: (x: number, z: number) => number
+	): boolean {
+		const target = this.findById(id);
+		if (!target) {
+			this.feedback('no-target');
+			return false;
+		}
+		const kind: DefenseBuildKind =
+			target instanceof DefenseWall ? 'wall' : target.kind;
+		const snapped = snapDefensePlacement(kind, x, z, orientation);
+		const reason = validateDefensePlacement(
+			kind,
+			snapped.x,
+			snapped.z,
+			orientation,
+			this.turrets.map((t) => this.turretDesc(t)),
+			this.walls.map((w) => this.wallDesc(w)),
+			this.coins,
+			{ ignoreId: id, free: true }
+		);
+		if (reason) {
+			this.feedback(reason);
+			return false;
+		}
+		if (target instanceof DefenseWall) {
+			target.moveTo(snapped.x, groundYAt(snapped.x, snapped.z), snapped.z, orientation);
+			this.invalidatePaths();
+		} else {
+			target.moveTo(
+				snapped.x,
+				groundYAt(snapped.x, snapped.z),
+				snapped.z,
+				snapped.padIndex >= 0
+			);
+			this.refreshPadVisuals();
+		}
+		this.feedback('moved');
+		return true;
+	}
+
+
+	// ── 탑다운 설치 모드 가이드 (실제 3D 씬 위에 표시) ─────────────────────────
+	// 경로선/스폰 마커/격자/선택 하이라이트를 바닥보다 살짝 띄운 리본·링으로 그린다.
+	private guideGroup = new THREE.Group();
+	private guideSignature = '';
+	private guideSelection: { type: 'turret' | 'wall' | 'core'; id: number } | null = null;
+	private ghostGroup = new THREE.Group();
+	private ghost: DefenseTurret | DefenseWall | null = null;
+	private ghostKey = '';
+	private ghostMats: THREE.MeshStandardMaterial[] = [];
+	private ghostRing: THREE.Mesh | null = null;
+	private ghostCell: THREE.Mesh | null = null;
+	/** 경로를 따라 스폰→코어로 반복해 흐르는 레이저 펄스 */
+	private guidePulses: {
+		group: THREE.Group;
+		points: { x: number; z: number }[];
+		cum: number[];
+		total: number;
+		speed: number;
+		phase: number;
+	}[] = [];
+	private guideTime = 0;
+	private spawnPulses: typeof this.guidePulses = [];
+
+	private flatMat(color: number, opacity: number, additive = false): THREE.MeshBasicMaterial {
+		return new THREE.MeshBasicMaterial({
+			color,
+			transparent: true,
+			opacity,
+			side: THREE.DoubleSide,
+			depthWrite: false,
+			blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
+		});
+	}
+
+	/** 폴리라인을 바닥에 눕힌 리본(굵은 선)으로 */
+	private ribbon(
+		points: { x: number; z: number }[],
+		width: number,
+		y: number,
+		color: number,
+		opacity: number,
+		additive = false
+	): THREE.Mesh | null {
+		if (points.length < 2) return null;
+		const pos: number[] = [];
+		const idx: number[] = [];
+		for (let i = 0; i < points.length; i++) {
+			const p = points[i];
+			const prev = points[Math.max(0, i - 1)];
+			const next = points[Math.min(points.length - 1, i + 1)];
+			let dx = next.x - prev.x;
+			let dz = next.z - prev.z;
+			const len = Math.hypot(dx, dz) || 1;
+			dx /= len;
+			dz /= len;
+			const nx = -dz * (width / 2);
+			const nz = dx * (width / 2);
+			pos.push(p.x + nx, y, p.z + nz, p.x - nx, y, p.z - nz);
+			if (i > 0) {
+				const a = (i - 1) * 2;
+				idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+			}
+		}
+		const geo = new THREE.BufferGeometry();
+		geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+		geo.setIndex(idx);
+		const mesh = new THREE.Mesh(geo, this.flatMat(color, opacity, additive));
+		mesh.renderOrder = 6;
+		return mesh;
+	}
+
+	private flatRing(
+		x: number,
+		z: number,
+		inner: number,
+		outer: number,
+		y: number,
+		color: number,
+		opacity: number
+	): THREE.Mesh {
+		const mesh = new THREE.Mesh(
+			new THREE.RingGeometry(inner, outer, 48),
+			this.flatMat(color, opacity)
+		);
+		mesh.rotation.x = -Math.PI / 2;
+		mesh.position.set(x, y, z);
+		mesh.renderOrder = 6;
+		return mesh;
+	}
+
+	private flatTriangle(
+		x: number,
+		z: number,
+		angle: number,
+		size: number,
+		y: number,
+		color: number,
+		opacity: number
+	): THREE.Mesh {
+		const geo = new THREE.BufferGeometry();
+		geo.setAttribute(
+			'position',
+			new THREE.Float32BufferAttribute(
+				[size, 0, 0, -size * 0.7, 0, -size * 0.7, -size * 0.7, 0, size * 0.7],
+				3
+			)
+		);
+		geo.setIndex([0, 1, 2]);
+		const mesh = new THREE.Mesh(geo, this.flatMat(color, opacity));
+		mesh.position.set(x, y, z);
+		mesh.rotation.y = -angle;
+		mesh.renderOrder = 7;
+		return mesh;
+	}
+
+	setGuideSelection(sel: { type: 'turret' | 'wall' | 'core'; id: number } | null): void {
+		this.guideSelection = sel;
+		this.guideSignature = ''; // 다음 refresh에서 다시 그림
+	}
+
+	hideGuides(): void {
+		this.guideGroup.visible = false;
+		this.ghostGroup.visible = false;
+		if (this.ghost) this.ghost.group.visible = false;
+	}
+
+	/**
+	 * 탑다운 설치 모드 가이드 갱신. 구조물/경로/선택이 바뀔 때만 다시 만든다.
+	 */
+	refreshGuides(spawnDirs: readonly number[], flyingCount: number): void {
+		if (!this.guideGroup.parent) this.scene.add(this.guideGroup);
+		if (!this.ghostGroup.parent) this.scene.add(this.ghostGroup);
+		this.guideGroup.visible = true;
+		this.ghostGroup.visible = true;
+		const paths = this.expectedPaths(spawnDirs);
+		const sig = JSON.stringify([
+			spawnDirs.map((d) => d.toFixed(3)),
+			flyingCount,
+			this.turrets.map((t) => [t.id, t.position.x, t.position.z, t.onPad]),
+			this.walls.map((w) => [w.id, w.ax, w.az, w.bx, w.bz]),
+			this.guideSelection,
+			paths.map((p) => [p.blocked, p.points.length])
+		]);
+		if (sig === this.guideSignature) return;
+		this.guideSignature = sig;
+		this.guidePulses = [];
+		for (const child of [...this.guideGroup.children]) {
+			this.guideGroup.remove(child);
+			child.traverse((obj) => {
+				const mesh = obj as THREE.Mesh;
+				if (mesh.isMesh) {
+					mesh.geometry?.dispose();
+					(mesh.material as THREE.Material)?.dispose();
+				}
+			});
+		}
+		const add = (m: THREE.Object3D | null) => {
+			if (m) this.guideGroup.add(m);
+		};
+
+		// 격자 (6유닛 간격)
+		{
+			const pts: number[] = [];
+			for (let v = -90; v <= 90; v += 6) {
+				pts.push(v, 0.05, -90, v, 0.05, 90, -90, 0.05, v, 90, 0.05, v);
+			}
+			const geo = new THREE.BufferGeometry();
+			geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+			const lines = new THREE.LineSegments(
+				geo,
+				new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.09 })
+			);
+			lines.renderOrder = 4;
+			add(lines);
+		}
+		// 건설 가능 반경 / 스폰 링
+		add(this.flatRing(0, 0, DEFENSE.maxBuildRadius - 0.18, DEFENSE.maxBuildRadius, 0.08, 0x78dcff, 0.4));
+		add(this.flatRing(0, 0, DEFENSE.spawnRingRadius - 0.18, DEFENSE.spawnRingRadius, 0.08, 0xff5a5a, 0.35));
+
+		// 비행 적 경로: 벽 무시 직선 레이저 (보라) + 펄스
+		if (flyingCount > 0) {
+			for (const dir of spawnDirs) {
+				const sx = Math.cos(dir) * DEFENSE.spawnRingRadius;
+				const sz = Math.sin(dir) * DEFENSE.spawnRingRadius;
+				const pts = [
+					{ x: sx, z: sz },
+					{ x: 0, z: 0 }
+				];
+				add(this.ribbon(pts, 1.3, 0.12, 0xaa55ff, 0.22, true));
+				add(this.ribbon(pts, 0.42, 0.15, 0xe2b0ff, 0.85, true));
+				this.addGuidePulse(pts, 0xcc82ff, 30, 2);
+			}
+		}
+
+		// 지상 적 경로: 벽 우회 실제 경로 레이저 (노랑) / 봉쇄 시 돌파 벽까지 (빨강)
+		// 굵은 반투명 글로우 + 가는 밝은 코어 + 스폰→코어로 흐르는 펄스
+		for (const path of paths) {
+			const glow = path.blocked ? 0xff3333 : 0xffaa00;
+			const core = path.blocked ? 0xff9a9a : 0xfff2b0;
+			add(this.ribbon(path.points, 2.0, 0.1, glow, 0.26, true));
+			add(this.ribbon(path.points, 0.6, 0.14, core, 0.95, true));
+			this.addGuidePulse(path.points, path.blocked ? 0xff5555 : 0xffd34d, 30, 3);
+			if (path.breakthrough) {
+				const bt = path.breakthrough;
+				add(
+					this.ribbon(
+						[
+							{ x: bt.ax, z: bt.az },
+							{ x: bt.bx, z: bt.bz }
+						],
+						2.6,
+						0.17,
+						0xff3c3c,
+						0.45,
+						true
+					)
+				);
+				const mx = (bt.ax + bt.bx) / 2;
+				const mz = (bt.az + bt.bz) / 2;
+				add(this.ribbon([{ x: mx - 1.8, z: mz - 1.8 }, { x: mx + 1.8, z: mz + 1.8 }], 0.6, 0.2, 0xff4444, 1));
+				add(this.ribbon([{ x: mx + 1.8, z: mz - 1.8 }, { x: mx - 1.8, z: mz + 1.8 }], 0.6, 0.2, 0xff4444, 1));
+			}
+		}
+
+		// 스폰 시작점 마커
+		for (const dir of spawnDirs) {
+			const sx = Math.cos(dir) * DEFENSE.spawnRingRadius;
+			const sz = Math.sin(dir) * DEFENSE.spawnRingRadius;
+			add(this.flatRing(sx, sz, 2.5, 3.1, 0.15, 0xff5555, 0.95));
+			add(this.flatTriangle(sx, sz, Math.atan2(-Math.sin(dir), -Math.cos(dir)), 2.1, 0.17, 0xff5555, 0.95));
+		}
+
+		// 선택 하이라이트 (+타워 사거리)
+		const sel = this.guideSelection;
+		if (sel?.type === 'core') {
+			add(this.flatRing(0, 0, DEFENSE.coreRadius + 1.1, DEFENSE.coreRadius + 1.7, 0.15, 0xffd34d, 0.95));
+		} else if (sel?.type === 'turret') {
+			const t = this.turrets.find((x) => x.id === sel.id);
+			if (t) {
+				const range = this.effectiveRange(t);
+				add(this.flatRing(t.position.x, t.position.z, range - 0.22, range, 0.12, 0xffd34d, 0.65));
+				add(this.flatRing(t.position.x, t.position.z, 2.3, 2.8, 0.16, 0xffd34d, 0.95));
+			}
+		} else if (sel?.type === 'wall') {
+			const w = this.walls.find((x) => x.id === sel.id);
+			if (w) {
+				add(
+					this.ribbon(
+						[
+							{ x: w.ax, z: w.az },
+							{ x: w.bx, z: w.bz }
+						],
+						2.4,
+						0.16,
+						0xffd34d,
+						0.55
+					)
+				);
+			}
+		}
+	}
+
+
+	/** 경로를 따라 흐르는 레이저 펄스(화살촉 + 글로우) 등록 */
+	private addGuidePulse(
+		points: { x: number; z: number }[],
+		color: number,
+		speed: number,
+		count: number,
+		target: typeof this.guidePulses = this.guidePulses,
+		parent: THREE.Object3D = this.guideGroup
+	): void {
+		if (points.length < 2) return;
+		const cum = [0];
+		for (let i = 1; i < points.length; i++) {
+			cum.push(
+				cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z)
+			);
+		}
+		const total = cum[cum.length - 1];
+		if (total < 4) return;
+		for (let k = 0; k < count; k++) {
+			const group = new THREE.Group();
+			const head = this.flatTriangle(0, 0, 0, 2.3, 0, 0xffffff, 0.95);
+			(head.material as THREE.MeshBasicMaterial).blending = THREE.AdditiveBlending;
+			const glowDisc = new THREE.Mesh(
+				new THREE.CircleGeometry(2.1, 24),
+				this.flatMat(color, 0.4, true)
+			);
+			glowDisc.rotation.x = -Math.PI / 2;
+			glowDisc.position.y = -0.03;
+			glowDisc.renderOrder = 7;
+			group.add(glowDisc, head);
+			group.position.y = 0.22;
+			parent.add(group);
+			target.push({
+				group,
+				points,
+				cum,
+				total,
+				speed,
+				phase: (total / count) * k
+			});
+		}
+	}
+
+	/** 펄스 위치만 갱신 (경로 재계산 없음). 설치 모드에서 매 프레임 호출 */
+	updateGuidePulses(dt: number): void {
+		this.guideTime += dt;
+		const step = (pulses: typeof this.guidePulses) => {
+			for (const p of pulses) {
+				const dist = (this.guideTime * p.speed + p.phase) % p.total;
+				let i = 1;
+				while (i < p.cum.length - 1 && p.cum[i] < dist) i++;
+				const segLen = Math.max(0.001, p.cum[i] - p.cum[i - 1]);
+				const t = (dist - p.cum[i - 1]) / segLen;
+				const a = p.points[i - 1];
+				const b = p.points[i];
+				p.group.position.x = a.x + (b.x - a.x) * t;
+				p.group.position.z = a.z + (b.z - a.z) * t;
+				p.group.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+				// 양 끝에서 부드럽게 작아져 반복이 튀지 않게
+				const fade = Math.min(1, Math.min(dist, p.total - dist) / 6 + 0.25);
+				p.group.scale.setScalar(Math.max(0.3, fade));
+			}
+		};
+		if (this.guideGroup.visible) step(this.guidePulses);
+		if (this.spawnPulses.length > 0) step(this.spawnPulses);
+	}
+
+	/**
+	 * 설치/이동 고스트 — 실제 구조물 메쉬 반투명 + 사거리 링 + 스냅 셀.
+	 * payload가 null이면 숨긴다.
+	 */
+	setGhost(
+		payload: {
+			kind: DefenseBuildKind;
+			level: number;
+			evolved: 'ground' | 'air' | null;
+			x: number;
+			z: number;
+			orientation: DefenseWallOrientation;
+			valid: boolean;
+			range: number;
+		} | null,
+		groundYAt: (x: number, z: number) => number
+	): void {
+		if (!this.ghostGroup.parent) this.scene.add(this.ghostGroup);
+		if (!payload) {
+			if (this.ghost) this.ghost.group.visible = false;
+			this.ghostGroup.visible = false;
+			return;
+		}
+		this.ghostGroup.visible = true;
+		const key = `${payload.kind}/${payload.level}/${payload.evolved ?? ''}`;
+		if (!this.ghost || key !== this.ghostKey) {
+			if (this.ghost) {
+				this.ghost.dispose(this.scene);
+				for (const m of this.ghostMats) m.dispose();
+				this.ghostMats = [];
+			}
+			this.ghostKey = key;
+			if (payload.kind === 'wall') {
+				const wall = new DefenseWall(this.scene, payload.x, 0, payload.z, payload.orientation);
+				wall.level = payload.level;
+				wall.maxHp = DEFENSE.wall.levels[payload.level - 1].maxHp;
+				wall.hp = wall.maxHp;
+				wall.applyLevelVisual();
+				this.ghost = wall;
+			} else {
+				const turret = new DefenseTurret(this.scene, payload.kind, payload.x, 0, payload.z);
+				turret.level = payload.level;
+				turret.evolved = payload.evolved;
+				if (payload.evolved) {
+					turret.kind = payload.evolved === 'ground' ? 'ground' : 'antiair';
+				}
+				turret.buildVisual();
+				this.ghost = turret;
+			}
+			// 공유 머티리얼을 건드리지 않게 복제해 반투명화
+			this.ghost.group.traverse((obj) => {
+				const mesh = obj as THREE.Mesh;
+				if (!mesh.isMesh) return;
+				const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
+				mat.transparent = true;
+				mat.opacity = 0.62;
+				mat.depthWrite = false;
+				mesh.material = mat;
+				mesh.castShadow = false;
+				this.ghostMats.push(mat);
+			});
+			this.ghost.group.renderOrder = 8;
+		}
+		const y = groundYAt(payload.x, payload.z);
+		if (this.ghost instanceof DefenseWall) {
+			this.ghost.moveTo(payload.x, y, payload.z, payload.orientation);
+		} else {
+			this.ghost.moveTo(payload.x, y, payload.z, this.ghost.onPad);
+		}
+		this.ghost.group.visible = true;
+		const color = payload.valid ? 0x5dff8f : 0xff5544;
+		for (const m of this.ghostMats) {
+			if (m.emissive) {
+				m.emissive.setHex(color);
+				m.emissiveIntensity = 0.35;
+			}
+		}
+		// 사거리 링 (타워만)
+		if (!this.ghostRing) {
+			this.ghostRing = this.flatRing(0, 0, 0.97, 1, 0.14, color, 0.8);
+			this.ghostGroup.add(this.ghostRing);
+		}
+		if (!this.ghostCell) {
+			const cell = DEFENSE.gridCell;
+			this.ghostCell = new THREE.Mesh(
+				new THREE.PlaneGeometry(cell, cell),
+				this.flatMat(color, 0.18)
+			);
+			this.ghostCell.rotation.x = -Math.PI / 2;
+			this.ghostCell.renderOrder = 5;
+			this.ghostGroup.add(this.ghostCell);
+		}
+		const ringMat = this.ghostRing.material as THREE.MeshBasicMaterial;
+		ringMat.color.setHex(color);
+		this.ghostRing.visible = payload.kind !== 'wall' && payload.range > 0;
+		this.ghostRing.scale.setScalar(Math.max(0.01, payload.range));
+		this.ghostRing.position.set(payload.x, 0.14, payload.z);
+		const cellMat = this.ghostCell.material as THREE.MeshBasicMaterial;
+		cellMat.color.setHex(color);
+		this.ghostCell.position.set(payload.x, 0.11, payload.z);
+	}
+
 	// ── 전투 ──────────────────────────────────────────────────────────────────
 
 	/** @returns 코어가 파괴됐으면 true */
@@ -821,7 +1305,8 @@ export class DefenseSystem {
 				transparent: true,
 				opacity: 0.55,
 				side: THREE.DoubleSide,
-				depthWrite: false
+				depthWrite: false,
+				blending: THREE.AdditiveBlending
 			});
 			const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.2, len), mat);
 			mesh.rotation.x = -Math.PI / 2;
@@ -833,11 +1318,34 @@ export class DefenseSystem {
 			mesh.renderOrder = 4;
 			this.scene.add(mesh);
 			this.spawnGuides.push({ mesh, mat });
+			// 설치 모드와 같은 레이저 펄스로 스폰→코어 방향을 짧게 보여준다
+			this.addGuidePulse(
+				[
+					{ x: sx, z: sz },
+					{ x: sx - Math.cos(dir) * 44, z: sz - Math.sin(dir) * 44 }
+				],
+				0xff5555,
+				34,
+				2,
+				this.spawnPulses,
+				this.scene
+			);
 		}
 		this.spawnGuideT = 3.2;
 	}
 
 	private clearSpawnGuides(): void {
+		for (const p of this.spawnPulses) {
+			this.scene.remove(p.group);
+			p.group.traverse((obj) => {
+				const mesh = obj as THREE.Mesh;
+				if (mesh.isMesh) {
+					mesh.geometry?.dispose();
+					(mesh.material as THREE.Material)?.dispose();
+				}
+			});
+		}
+		this.spawnPulses = [];
 		for (const g of this.spawnGuides) {
 			this.scene.remove(g.mesh);
 			g.mesh.geometry.dispose();

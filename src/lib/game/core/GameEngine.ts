@@ -100,6 +100,18 @@ export class GameEngine {
 	private spawnDirs: number[] = [];
 	private waveCoreHpAtStart: number = DEFENSE.coreMaxHp;
 	private defenseStateTimer = 0;
+	/** 설치 모드 탑다운 직교 카메라 — 실제 3D 씬을 위에서 내려다본다 */
+	private defenseMapCamera = new THREE.OrthographicCamera(-90, 90, 90, -90, 1, 420);
+	/** 설치 오버레이가 알려주는 화면 변환 (px/월드유닛, 맵 중심 화면좌표, 뷰 크기) */
+	private defenseMapViewParams: {
+		scale: number;
+		cx: number;
+		cy: number;
+		viewW: number;
+		viewH: number;
+	} | null = null;
+	private defenseMapRendering = false;
+	private prevSceneBackground: THREE.Scene['background'] = null;
 
 	private isGameOver = false;
 	private isLevelUpPaused = false;
@@ -286,6 +298,37 @@ export class GameEngine {
 		this.defense!.tryEvolveById(d.id, d.mode);
 		this.emitDefenseState();
 	};
+	private defenseMoveHandler = (...args: unknown[]): void => {
+		if (!this.defenseWaitingGuard()) return;
+		const d = args[0] as {
+			id: number;
+			x: number;
+			z: number;
+			orientation: DefenseWallOrientation;
+		};
+		this.defense!.tryMoveById(d.id, d.x, d.z, d.orientation, this.groundYAt);
+		this.emitDefenseState();
+	};
+	/** 설치 오버레이의 줌/팬/크기 → 탑다운 카메라 프러스텀 동기화 */
+	private defenseMapViewHandler = (...args: unknown[]): void => {
+		this.defenseMapViewParams = args[0] as typeof this.defenseMapViewParams;
+	};
+	private defenseMapHoverHandler = (...args: unknown[]): void => {
+		if (!this.defense) return;
+		const d = args[0] as Parameters<DefenseSystem['setGhost']>[0];
+		const active =
+			this.defensePhase === 'waiting' && this.defenseView === 'map' ? d : null;
+		this.defense.setGhost(active, this.groundYAt);
+	};
+	private defenseMapSelectHandler = (...args: unknown[]): void => {
+		if (!this.defense) return;
+		this.defense.setGuideSelection(
+			args[0] as { type: 'turret' | 'wall' | 'core'; id: number } | null
+		);
+		if (this.defensePhase === 'waiting' && this.defenseView === 'map') {
+			this.emitDefenseState();
+		}
+	};
 	private defenseViewModeHandler = (...args: unknown[]): void => {
 		if (!this.defense || this.isGameOver || this.defensePhase !== 'waiting') return;
 		this.defenseView = (args[0] as { view: DefenseViewMode }).view;
@@ -370,6 +413,10 @@ export class GameEngine {
 		EventBus.on('defense-reclaim', this.defenseReclaimHandler);
 		EventBus.on('defense-upgrade', this.defenseUpgradeHandler);
 		EventBus.on('defense-evolve', this.defenseEvolveHandler);
+		EventBus.on('defense-move', this.defenseMoveHandler);
+		EventBus.on('defense-map-view', this.defenseMapViewHandler);
+		EventBus.on('defense-map-hover', this.defenseMapHoverHandler);
+		EventBus.on('defense-map-select', this.defenseMapSelectHandler);
 		EventBus.on('defense-view-mode', this.defenseViewModeHandler);
 		EventBus.on('defense-start-round', this.defenseStartRoundHandler);
 		if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('perf') === '1') {
@@ -527,9 +574,42 @@ export class GameEngine {
 		return dirs;
 	}
 
+
+	/**
+	 * 설치 오버레이의 화면 변환과 탑다운 카메라를 일치시킨다.
+	 * 오버레이: sx = cx + x*scale, sy = cy + z*scale (북쪽 -Z가 화면 위).
+	 */
+	private syncDefenseMapCamera(): void {
+		const cam = this.defenseMapCamera;
+		const v = this.defenseMapViewParams;
+		let halfW = 90;
+		let halfH = 90;
+		let camX = 0;
+		let camZ = 0;
+		if (v && v.scale > 0 && v.viewW > 0 && v.viewH > 0) {
+			halfW = v.viewW / (2 * v.scale);
+			halfH = v.viewH / (2 * v.scale);
+			camX = (v.viewW / 2 - v.cx) / v.scale;
+			camZ = (v.viewH / 2 - v.cy) / v.scale;
+		}
+		cam.left = -halfW;
+		cam.right = halfW;
+		cam.top = halfH;
+		cam.bottom = -halfH;
+		cam.up.set(0, 0, -1);
+		cam.position.set(camX, 180, camZ);
+		cam.lookAt(camX, 0, camZ);
+		cam.updateProjectionMatrix();
+	}
+
 	private emitDefenseState(): void {
 		if (!this.defense) return;
 		const plan = defenseWavePlan(this.defenseWave);
+		if (this.defensePhase === 'waiting' && this.defenseView === 'map') {
+			this.defense.refreshGuides(this.spawnDirs, plan.flyingCount);
+		} else {
+			this.defense.hideGuides();
+		}
 		EventBus.emit('defense-state', {
 			...this.defense.snapshot(this.defensePhase === 'waiting' ? this.spawnDirs : null),
 			wave: this.defenseWave,
@@ -644,9 +724,35 @@ export class GameEngine {
 			this.syncBackgroundQuadsToCamera();
 			const uiPaused = this.isLevelUpPaused || this.isEscapePaused;
 			const skipRenderForPause = uiPaused && (this.renderSeq & 1) === 1;
+			// 설치 모드: 실제 3D 씬을 직교 탑다운 카메라로 렌더 (전투 카메라는 그대로 유지)
+			const defenseMapView =
+				!!this.defense && this.defensePhase === 'waiting' && this.defenseView === 'map';
+			if (defenseMapView !== this.defenseMapRendering) {
+				this.defenseMapRendering = defenseMapView;
+				this.scene.fog = defenseMapView ? null : new THREE.Fog(0x8fb0cc, 130, 220);
+				if (defenseMapView) {
+					this.prevSceneBackground = this.scene.background;
+					this.scene.background = new THREE.Color(0x0a141f);
+				} else {
+					this.scene.background = this.prevSceneBackground;
+				}
+				if (this.backgroundQuadGroup) {
+					this.backgroundQuadGroup.visible = !defenseMapView;
+				}
+				if (!defenseMapView) this.defense?.hideGuides();
+			}
+			if (this.defense && !uiPaused) {
+				// 레이저 펄스 애니메이션 (설치 모드 가이드 + 라운드 시작 스폰 가이드)
+				this.defense.updateGuidePulses(dt);
+			}
 			if (!skipRenderForPause) {
 				try {
-					this.renderer.render(this.scene, this.camera);
+					if (defenseMapView) {
+						this.syncDefenseMapCamera();
+						this.renderer.render(this.scene, this.defenseMapCamera);
+					} else {
+						this.renderer.render(this.scene, this.camera);
+					}
 				} catch {
 					/* WebGL 컨텍스트 손실 등 */
 				}
@@ -2539,6 +2645,10 @@ export class GameEngine {
 		EventBus.off('defense-reclaim', this.defenseReclaimHandler);
 		EventBus.off('defense-upgrade', this.defenseUpgradeHandler);
 		EventBus.off('defense-evolve', this.defenseEvolveHandler);
+		EventBus.off('defense-move', this.defenseMoveHandler);
+		EventBus.off('defense-map-view', this.defenseMapViewHandler);
+		EventBus.off('defense-map-hover', this.defenseMapHoverHandler);
+		EventBus.off('defense-map-select', this.defenseMapSelectHandler);
 		EventBus.off('defense-view-mode', this.defenseViewModeHandler);
 		EventBus.off('defense-start-round', this.defenseStartRoundHandler);
 		if (this.defense) {

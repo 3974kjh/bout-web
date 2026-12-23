@@ -248,6 +248,15 @@ export class DefenseTurret {
 		return this.group.position;
 	}
 
+	/** 대기 상태 재배치 — 레벨/진화/투자액은 유지, 패드 보너스만 재계산 대상 */
+	moveTo(x: number, y: number, z: number, onPad: boolean): void {
+		this.group.position.set(x, y, z);
+		if (this.onPad !== onPad) {
+			this.onPad = onPad;
+			this.buildVisual();
+		}
+	}
+
 	/** 발사 높이 (대공은 높다) */
 	get muzzleY(): number {
 		return this.group.position.y + (this.kind === 'antiair' ? 2.7 : 1.6);
@@ -289,11 +298,11 @@ export class DefenseWall {
 	investedCoins: number = DEFENSE.wall.cost;
 	private body: THREE.Mesh;
 	private topBar: THREE.Mesh;
-	/** 세그먼트 양 끝 (월드 XZ) */
-	readonly ax: number;
-	readonly az: number;
-	readonly bx: number;
-	readonly bz: number;
+	/** 세그먼트 양 끝 (월드 XZ) — 이동 시 갱신된다 */
+	ax: number;
+	az: number;
+	bx: number;
+	bz: number;
 	private bodyMat: THREE.MeshStandardMaterial;
 
 	/**
@@ -334,6 +343,17 @@ export class DefenseWall {
 		return this.group.position;
 	}
 
+	/** 대기 상태 재배치 — 체력/레벨/투자액 유지, 방향 전환 포함 */
+	moveTo(x: number, y: number, z: number, orientation: DefenseWallOrientation): void {
+		const seg = defenseWallSegment(x, z, orientation);
+		this.ax = seg.ax;
+		this.az = seg.az;
+		this.bx = seg.bx;
+		this.bz = seg.bz;
+		this.group.position.set(x, y, z);
+		this.group.rotation.y = Math.atan2(-(this.bz - this.az), this.bx - this.ax);
+	}
+
 	/** @returns 파괴됐으면 true. 체력 비율에 따라 색이 붉어진다 */
 	takeDamage(amount: number): boolean {
 		this.hp -= amount;
@@ -364,7 +384,7 @@ export class DefenseWall {
 		return true;
 	}
 
-	private applyLevelVisual(): void {
+	applyLevelVisual(): void {
 		const lv = DEFENSE.wall.levels[this.level - 1];
 		const h = DEFENSE.wall.height * lv.heightMult;
 		this.body.scale.set(1, lv.heightMult, lv.thicknessMult);
