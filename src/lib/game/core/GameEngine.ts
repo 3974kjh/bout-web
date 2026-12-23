@@ -100,6 +100,8 @@ export class GameEngine {
 	private spawnDirs: number[] = [];
 	private waveCoreHpAtStart: number = DEFENSE.coreMaxHp;
 	private defenseStateTimer = 0;
+	/** 설치 모드 전체 터렛 공격범위 표시 토글 (기본 꺼짐, 모드 전환에도 유지) */
+	private defenseShowRanges = false;
 	/** 설치 모드 탑다운 직교 카메라 — 실제 3D 씬을 위에서 내려다본다 */
 	private defenseMapCamera = new THREE.OrthographicCamera(-90, 90, 90, -90, 1, 420);
 	/** 설치 오버레이가 알려주는 화면 변환 (px/월드유닛, 맵 중심 화면좌표, 뷰 크기) */
@@ -331,6 +333,13 @@ export class GameEngine {
 			this.emitDefenseState();
 		}
 	};
+	/** 설치 모드 전체 공격범위 표시 토글 — 상태는 엔진이 보유해 모드를 오가도 유지 */
+	private defenseShowRangesHandler = (...args: unknown[]): void => {
+		if (!this.defense) return;
+		this.defenseShowRanges = !!(args[0] as { show: boolean }).show;
+		this.defense.setShowAllRanges(this.defenseShowRanges);
+		this.emitDefenseState();
+	};
 	private defenseViewModeHandler = (...args: unknown[]): void => {
 		if (!this.defense || this.isGameOver || this.defensePhase !== 'waiting') return;
 		this.defenseView = (args[0] as { view: DefenseViewMode }).view;
@@ -419,6 +428,7 @@ export class GameEngine {
 		EventBus.on('defense-map-view', this.defenseMapViewHandler);
 		EventBus.on('defense-map-hover', this.defenseMapHoverHandler);
 		EventBus.on('defense-map-select', this.defenseMapSelectHandler);
+		EventBus.on('defense-show-ranges', this.defenseShowRangesHandler);
 		EventBus.on('defense-view-mode', this.defenseViewModeHandler);
 		EventBus.on('defense-start-round', this.defenseStartRoundHandler);
 		if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('perf') === '1') {
@@ -540,6 +550,7 @@ export class GameEngine {
 			this.spawnDirs = this.pickSpawnDirs(defenseWavePlan(1).directionCount);
 			this.waveCoreHpAtStart = this.defense.coreHp;
 			this.defenseStateTimer = 0;
+			this.defenseShowRanges = false;
 		} else {
 			this.defense = null;
 		}
@@ -644,6 +655,7 @@ export class GameEngine {
 					? this.spawnQueue + (this.bossPending ? 1 : 0) + this.combat.aliveCount()
 					: 0,
 			spawnDirs: [...this.spawnDirs],
+			showRanges: this.defenseShowRanges,
 			enemyCount: plan.enemyCount,
 			flyingCount: plan.flyingCount,
 			hasBoss: plan.hasBoss,
@@ -2673,6 +2685,7 @@ export class GameEngine {
 		EventBus.off('defense-map-view', this.defenseMapViewHandler);
 		EventBus.off('defense-map-hover', this.defenseMapHoverHandler);
 		EventBus.off('defense-map-select', this.defenseMapSelectHandler);
+		EventBus.off('defense-show-ranges', this.defenseShowRangesHandler);
 		EventBus.off('defense-view-mode', this.defenseViewModeHandler);
 		EventBus.off('defense-start-round', this.defenseStartRoundHandler);
 		if (this.defense) {

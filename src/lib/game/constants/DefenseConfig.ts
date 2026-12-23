@@ -494,6 +494,8 @@ export interface DefenseHudState extends DefenseSnapshot {
 	overtime: boolean;
 	remaining: number;
 	spawnDirs: number[];
+	/** 설치 모드 전체 터렛 공격범위 표시 토글 (기본 꺼짐, 모드 전환에도 유지) */
+	showRanges: boolean;
 	enemyCount: number;
 	flyingCount: number;
 	hasBoss: boolean;

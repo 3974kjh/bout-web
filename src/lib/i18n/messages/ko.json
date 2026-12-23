@@ -378,6 +378,8 @@
 		"moveFreeShort": "무료",
 		"evolveAirShort": "공중 진화",
 		"evolveGroundShort": "지상 진화",
+		"showRanges": "모든 터렛 공격범위 표시",
+		"hideRanges": "공격범위 숨기기",
 		"trayCollapse": "건설 메뉴 접기",
 		"trayExpand": "건설 메뉴 펼치기",
 		"repairShort": "수리"

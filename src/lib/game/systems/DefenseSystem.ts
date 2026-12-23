@@ -554,6 +554,14 @@ export class DefenseSystem {
 	private selectedRangeRing: THREE.Mesh | null = null;
 	private selectedRangeKey = '';
 	private ghostRingKey = '';
+	/**
+	 * 전체 터렛 공격범위 표시 토글 (설치 모드 전용, 기본 꺼짐).
+	 * 터렛별 정적 링 풀을 재사용하고, 터렛 구성/위치/사거리/선택이 바뀔 때만
+	 * 한 번 동기화한다. 애니메이션·펄스 없음.
+	 */
+	private showAllRanges = false;
+	private allRangeRings = new Map<number, THREE.Mesh>();
+	private allRangeKey = '';
 	/** 경로를 따라 스폰→코어로 반복해 흐르는 레이저 펄스 */
 	private guidePulses: {
 		group: THREE.Group;
@@ -661,12 +669,14 @@ export class DefenseSystem {
 		return mesh;
 	}
 
-	/** 애니메이션 없는 정적 사거리 원 하나를 만든다 (불투명, 깊이 검사 없음) */
-	private makeStaticRangeRing(color: number): THREE.Mesh {
+	/** 애니메이션 없는 정적 사거리 원 하나를 만든다 (깊이 검사 없음) */
+	private makeStaticRangeRing(color: number, opacity = 1): THREE.Mesh {
 		const mesh = new THREE.Mesh(
 			new THREE.RingGeometry(0.985, 1, 96),
 			new THREE.MeshBasicMaterial({
 				color,
+				transparent: opacity < 1,
+				opacity,
 				side: THREE.DoubleSide,
 				depthTest: false,
 				depthWrite: false
@@ -702,6 +712,60 @@ export class DefenseSystem {
 		this.selectedRangeRing.visible = true;
 	}
 
+	/** 전체 터렛 공격범위 표시 토글. 상태는 설치 모드를 오가도 유지된다. */
+	setShowAllRanges(show: boolean): void {
+		this.showAllRanges = show;
+		this.syncAllRangeRings();
+	}
+
+	/**
+	 * 배치된 모든 터렛의 공격범위 원을 정적으로 표시/숨긴다.
+	 * 타입 색상·반투명 라인으로 그리고, 선택 터렛은 더 밝은 선택 링이
+	 * 대신 그리므로 전체 링에서는 제외해 겹쳐 두껍게 보이지 않게 한다.
+	 * 패드 보너스가 적용된 실제 사거리(effectiveRange)로 그린다.
+	 * 구성 키가 같으면 아무것도 건드리지 않아 250ms 상태 emit에도 깜빡이지 않는다.
+	 */
+	private syncAllRangeRings(): void {
+		if (!this.showAllRanges) {
+			if (this.allRangeKey !== '') {
+				this.allRangeKey = '';
+				for (const ring of this.allRangeRings.values()) ring.visible = false;
+			}
+			return;
+		}
+		const sel = this.guideSelection;
+		const selectedId = sel?.type === 'turret' ? sel.id : -1;
+		const key = JSON.stringify([
+			selectedId,
+			this.turrets.map((t) => [t.id, t.kind, t.position.x, t.position.z, this.effectiveRange(t)])
+		]);
+		if (key === this.allRangeKey) return;
+		this.allRangeKey = key;
+		const alive = new Set(this.turrets.map((t) => t.id));
+		for (const [id, ring] of [...this.allRangeRings]) {
+			if (alive.has(id)) continue;
+			this.scene.remove(ring);
+			ring.geometry.dispose();
+			(ring.material as THREE.Material).dispose();
+			this.allRangeRings.delete(id);
+		}
+		for (const t of this.turrets) {
+			let ring = this.allRangeRings.get(t.id);
+			if (!ring) {
+				ring = this.makeStaticRangeRing(DEFENSE.turrets[t.kind].color, 0.6);
+				// 선택 링(renderOrder 9)보다 아래, 가이드보다 위
+				ring.renderOrder = 8;
+				this.scene.add(ring);
+				this.allRangeRings.set(t.id, ring);
+			}
+			// 진화로 타입이 바뀌면 색상도 따라간다
+			(ring.material as THREE.MeshBasicMaterial).color.setHex(DEFENSE.turrets[t.kind].color);
+			ring.scale.setScalar(this.effectiveRange(t));
+			ring.position.set(t.position.x, 0.1, t.position.z);
+			ring.visible = t.id !== selectedId;
+		}
+	}
+
 	setGuideSelection(sel: { type: 'turret' | 'wall' | 'core'; id: number } | null): void {
 		// 같은 선택이 다시 들어오면 가이드를 다시 만들지 않는다.
 		// (재구성 때마다 경로 펄스가 처음부터 다시 시작해 잔상처럼 보이는 것 방지)
@@ -721,6 +785,10 @@ export class DefenseSystem {
 		if (this.ghost) this.ghost.group.visible = false;
 		if (this.selectedRangeRing) this.selectedRangeRing.visible = false;
 		this.selectedRangeKey = '';
+		// 전체 범위 링도 설치 모드 밖(진입/라운드)에서는 숨긴다.
+		// 토글 상태 자체는 유지되어 설치 모드로 돌아오면 다시 그려진다.
+		for (const ring of this.allRangeRings.values()) ring.visible = false;
+		this.allRangeKey = '';
 	}
 
 	/**
@@ -733,6 +801,7 @@ export class DefenseSystem {
 		// ghostGroup 표시는 setGhost만 소유한다. 여기서 visible=true로 되돌리면
 		// 250ms 상태 emit마다 숨긴 고스트 사거리 링이 다시 나타나 껌뻑인다.
 		this.syncSelectedRangeRing();
+		this.syncAllRangeRings();
 		const paths = this.expectedPaths(spawnDirs);
 		const sig = JSON.stringify([
 			spawnDirs.map((d) => d.toFixed(3)),
@@ -1492,6 +1561,19 @@ export class DefenseSystem {
 			p.mat.dispose();
 		}
 		this.padMeshes = [];
+		for (const ring of this.allRangeRings.values()) {
+			this.scene.remove(ring);
+			ring.geometry.dispose();
+			(ring.material as THREE.Material).dispose();
+		}
+		this.allRangeRings.clear();
+		this.allRangeKey = '';
+		if (this.selectedRangeRing) {
+			this.scene.remove(this.selectedRangeRing);
+			this.selectedRangeRing.geometry.dispose();
+			(this.selectedRangeRing.material as THREE.Material).dispose();
+			this.selectedRangeRing = null;
+		}
 		this.attackWall.clear();
 	}
 }

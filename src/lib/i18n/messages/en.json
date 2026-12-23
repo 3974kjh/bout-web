@@ -415,6 +415,8 @@
 		"moveFreeShort": "Free",
 		"evolveAirShort": "Air Evo",
 		"evolveGroundShort": "Gnd Evo",
+		"showRanges": "Show all turret ranges",
+		"hideRanges": "Hide turret ranges",
 		"trayCollapse": "Hide build menu",
 		"trayExpand": "Show build menu",
 		"repairShort": "Repair"

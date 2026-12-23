@@ -1242,6 +1242,25 @@
 			<div class="defense-section defense-section--view">
 				<div class="defense-section-title">{tr($locale, 'defense.sectionView')}</div>
 				<div class="defense-zoom" role="group" aria-label={tr($locale, 'defense.sectionView')}>
+					<!-- 전체 터렛 공격범위 토글: 텍스트 없는 아이콘 버튼 (꺼짐=흐린 레이더+사선, 켜짐=밝은 레이더+활성 링) -->
+					<button
+						type="button"
+						class={['g-icon-btn', 'range-toggle', { active: defense.showRanges }]}
+						aria-pressed={defense.showRanges}
+						aria-label={tr($locale, defense.showRanges ? 'defense.hideRanges' : 'defense.showRanges')}
+						title={tr($locale, defense.showRanges ? 'defense.hideRanges' : 'defense.showRanges')}
+						onclick={() => EventBus.emit('defense-show-ranges', { show: !defense.showRanges })}
+					>
+						<svg class="ui-svg range-svg" viewBox="0 0 24 24" aria-hidden="true">
+							<circle cx="12" cy="12" r="8.5" />
+							<circle cx="12" cy="12" r="4.5" />
+							<path d="M12 12 18 6" />
+							<circle class="range-dot" cx="12" cy="12" r="1.4" />
+							{#if !defense.showRanges}
+								<path class="range-slash" d="M4.5 19.5 19.5 4.5" />
+							{/if}
+						</svg>
+					</button>
 					<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
 					<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
 					{#if zoom !== 1 || panX !== 0 || panY !== 0}
@@ -1690,13 +1709,44 @@
 	/* ── 보기 그룹: 줌 ── */
 	.defense-zoom {
 		display: flex;
-		gap: 7px;
+		flex-wrap: wrap;
+		gap: 6px;
 		justify-content: center;
 	}
 	.defense-zoom .g-icon-btn {
 		width: 44px;
 		height: 44px;
 		min-width: 44px;
+	}
+	/* 전체 공격범위 토글: 꺼짐은 흐린 아이콘+사선, 켜짐은 밝은 아이콘+활성 링 */
+	.defense-zoom .range-toggle {
+		color: rgba(196, 224, 245, 0.55);
+	}
+	.defense-zoom .range-toggle .range-svg {
+		width: 24px;
+		height: 24px;
+		stroke: currentColor;
+		opacity: 0.55;
+		filter: none;
+	}
+	.defense-zoom .range-toggle .range-dot {
+		fill: currentColor;
+		stroke: none;
+	}
+	.defense-zoom .range-toggle .range-slash {
+		stroke-width: 2.8;
+	}
+	.defense-zoom .range-toggle.active {
+		color: #7df3ff;
+		border-color: rgba(255, 211, 77, 0.9);
+		box-shadow:
+			0 0 0 2px rgba(255, 211, 77, 0.45),
+			0 0 14px rgba(25, 211, 255, 0.55),
+			inset 0 1px 0 rgba(255, 255, 255, 0.16);
+	}
+	.defense-zoom .range-toggle.active .range-svg {
+		opacity: 1;
+		filter: drop-shadow(0 0 5px rgba(25, 211, 255, 0.8));
 	}
 	.defense-mode-btn {
 		min-height: 48px;
