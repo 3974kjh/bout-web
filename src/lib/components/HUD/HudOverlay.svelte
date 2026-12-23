@@ -1424,12 +1424,25 @@
 		color: rgba(180, 200, 220, 0.75);
 	}
 	.pause-settings-row {
-		display: flex;
-		flex-direction: row;
+		/* 두 버튼이 라벨 길이와 무관하게 같은 너비(1fr 1fr)로,
+		   아래 계속하기/메뉴 버튼과 좌우 가장자리가 정렬된다 */
+		display: grid;
+		grid-template-columns: 1fr 1fr;
 		gap: 10px;
 		align-items: stretch;
 		width: 100%;
 		margin: 0 auto 16px;
+		box-sizing: border-box;
+	}
+	.pause-settings-row .pause-open-setting {
+		width: 100%;
+		min-width: 0;
+		box-sizing: border-box;
+	}
+	.pause-open-setting__label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.pause-settings-row .pause-open-setting {
 		display: flex;
@@ -2983,5 +2996,108 @@
 			right: calc(env(safe-area-inset-right, 0px) + 152px);
 		}
 		.hud.defense:not(.defense-map) .defense-core-label { display: none; }
+	}
+
+	/* ── 진입·전투 상단 구역 컴팩트 배치 ──────────────────────────────
+	 * 캐릭터(좌상단)·미니맵(우상단) 아래에 자원 바와 액션 버튼을
+	 * 상단에 붙여 한 구역으로 정리한다. 버튼이 화면 중간 시야를
+	 * 가리지 않게 크기를 줄이고, 전투 중에는 자원 바만 슬림하게 남는다. */
+	@media (orientation: portrait) and (max-width: 640px) {
+		.hud.defense:not(.defense-map) .left-panel {
+			top: calc(env(safe-area-inset-top, 0px) + 8px);
+			left: calc(env(safe-area-inset-left, 0px) + 8px);
+			padding: 5px;
+		}
+		.hud.defense:not(.defense-map) .left-evo-column {
+			width: 154px;
+			max-width: 154px;
+			gap: 6px;
+		}
+		.hud.defense:not(.defense-map) .evo-wrap {
+			flex-basis: 46px;
+			width: 46px;
+			height: 46px;
+		}
+		/* 획득 카드는 일시정지에서 확인 — 패널이 자원 바를 덮지 않게 숨긴다 */
+		.hud.defense:not(.defense-map) .picked-cards-grid {
+			display: none;
+		}
+		.hud.defense:not(.defense-map) .right-panel {
+			top: calc(env(safe-area-inset-top, 0px) + 8px);
+			right: calc(env(safe-area-inset-right, 0px) + 8px);
+		}
+		.hud.defense:not(.defense-map) .minimap-wrap,
+		.hud.defense:not(.defense-map) .minimap-canvas {
+			width: 92px;
+			height: 92px;
+		}
+		/* 자원/라운드 바: 위젯 바로 아래 상단 줄 */
+		.hud.defense:not(.defense-map) .defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 108px);
+			left: calc(env(safe-area-inset-left, 0px) + 8px);
+			right: calc(env(safe-area-inset-right, 0px) + 8px);
+			height: 34px;
+			padding: 0 8px;
+		}
+		/* 액션 버튼: 자원 바 바로 아래, 컴팩트하게 */
+		.hud.defense-waiting:not(.defense-map) .defense-enter-actions {
+			top: calc(env(safe-area-inset-top, 0px) + 148px);
+			bottom: auto;
+			gap: 8px;
+			padding: 6px;
+			border-radius: 14px;
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-mode-btn,
+		.hud.defense-waiting:not(.defense-map) .defense-start-btn {
+			min-height: 44px;
+			padding: 8px 14px;
+			font-size: 0.88rem;
+			border-radius: 11px;
+		}
+		.hud.defense:not(.defense-map) .defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 150px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 210px);
+		}
+		.hud.defense:not(.defense-map) .defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 198px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 258px);
+		}
+	}
+	@media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+		/* 가로 폰: 자원 바는 위젯 사이 상단, 액션 버튼은 그 바로 아래 중앙 */
+		.hud.defense:not(.defense-map) .defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 8px);
+			height: 40px;
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-enter-actions {
+			top: calc(env(safe-area-inset-top, 0px) + 56px);
+			bottom: auto;
+			gap: 8px;
+			padding: 6px;
+			border-radius: 14px;
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-mode-btn,
+		.hud.defense-waiting:not(.defense-map) .defense-start-btn {
+			min-height: 44px;
+			padding: 8px 14px;
+			font-size: 0.88rem;
+			border-radius: 11px;
+		}
+		.hud.defense:not(.defense-map) .defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 56px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 116px);
+		}
+		.hud.defense:not(.defense-map) .defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 104px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 164px);
+		}
 	}
 </style>

@@ -483,6 +483,7 @@
 				else if (selected) { selected = null; }
 				else if (tool !== 'select') {
 					tool = 'select';
+					hover = null;
 					draggingWall = false;
 					dragWallCount = 0;
 					dragWallCost = 0;
@@ -490,11 +491,11 @@
 				e.preventDefault();
 				e.stopPropagation();
 			}
-			else if (e.code === 'Digit1') { cancelMove(); tool = 'select'; }
-			else if (e.code === 'Digit2') { cancelMove(); selected = null; tool = 'ground'; }
-			else if (e.code === 'Digit3') { cancelMove(); selected = null; tool = 'antiair'; }
-			else if (e.code === 'Digit4') { cancelMove(); selected = null; tool = 'hybrid'; }
-			else if (e.code === 'Digit5') { cancelMove(); selected = null; tool = 'wall'; }
+			else if (e.code === 'Digit1') { cancelMove(); tool = 'select'; hover = null; }
+			else if (e.code === 'Digit2') { cancelMove(); selected = null; tool = 'ground'; hover = null; }
+			else if (e.code === 'Digit3') { cancelMove(); selected = null; tool = 'antiair'; hover = null; }
+			else if (e.code === 'Digit4') { cancelMove(); selected = null; tool = 'hybrid'; hover = null; }
+			else if (e.code === 'Digit5') { cancelMove(); selected = null; tool = 'wall'; hover = null; }
 			else if (e.code === 'KeyR') rotate();
 			else if (
 				e.code === 'Enter' &&
@@ -507,6 +508,8 @@
 		return () => {
 			ro.disconnect();
 			clearTimeout(feedbackTimer);
+			clearTimeout(coinPopTimer);
+			clearTimeout(buildPopTimer);
 			EventBus.off('defense-feedback', onFeedback);
 			window.removeEventListener('keydown', onKey, true);
 		};
@@ -783,6 +786,11 @@
 
 	function onPointerUp(e: PointerEvent): void {
 		if (endPointer(e)) return;
+		// 터치는 hover가 없어 탭이 끝나면 고스트·범위 링을 비운다.
+		// 배치/선택 뒤 마지막 탭 위치에 원형 링 잔상이 남지 않게 한다.
+		const clearTouchHover = () => {
+			if (e.pointerType === 'touch') hover = null;
+		};
 		if (pendingTap) {
 			// 짧은 탭 = 배치
 			const w = toWorld(e);
@@ -790,12 +798,14 @@
 			dragWallCost = 0;
 			tryBuildAt(w.x, w.z);
 			pendingTap = null;
+			clearTouchHover();
 			return;
 		}
 		if (dragMove?.active) {
 			// 드래그 드롭: 불가능한 자리면 원래 위치 유지 + 이유 피드백
 			if (!tryDropMove()) cancelMove();
 			dragMove = null;
+			clearTouchHover();
 			return;
 		}
 		dragMove = null;
@@ -809,10 +819,12 @@
 		lastWallKey = '';
 		dragWallCount = 0;
 		dragWallCost = 0;
+		clearTouchHover();
 	}
 
 	function onPointerCancel(e: PointerEvent): void {
 		if (endPointer(e)) return;
+		if (e.pointerType === 'touch') hover = null;
 		pendingTap = null;
 		if (dragMove?.active) cancelMove();
 		dragMove = null;
@@ -1164,7 +1176,7 @@
 				type="button"
 				class={['palette-btn', item.cls, { active: tool === item.tool, unaffordable: paletteUnaffordable(item.tool) }]}
 				disabled={paletteDisabled(item.tool)}
-				onclick={() => { cancelMove(); selected = null; tool = item.tool; }}
+				onclick={() => { cancelMove(); selected = null; hover = null; tool = item.tool; }}
 			>
 				{#if item.tool === 'select'}
 					<span class="palette-cursor" aria-hidden="true"></span>
@@ -1198,7 +1210,7 @@
 		<button
 			type="button"
 			class={['palette-btn', 'select', { active: tool === 'select' }]}
-			onclick={() => { cancelMove(); tool = 'select'; }}
+			onclick={() => { cancelMove(); tool = 'select'; hover = null; }}
 		>
 			<span class="palette-cursor" aria-hidden="true"></span>
 			<span class="palette-label">{tr($locale, 'defense.toolSelect')}</span>

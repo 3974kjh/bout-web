@@ -649,6 +649,14 @@ export class DefenseSystem {
 	}
 
 	setGuideSelection(sel: { type: 'turret' | 'wall' | 'core'; id: number } | null): void {
+		// 같은 선택이 다시 들어오면 가이드를 다시 만들지 않는다.
+		// (재구성 때마다 경로 펄스가 처음부터 다시 시작해 잔상처럼 보이는 것 방지)
+		if (
+			this.guideSelection?.type === sel?.type &&
+			this.guideSelection?.id === sel?.id
+		) {
+			return;
+		}
 		this.guideSelection = sel;
 		this.guideSignature = ''; // 다음 refresh에서 다시 그림
 	}
@@ -671,7 +679,7 @@ export class DefenseSystem {
 		const sig = JSON.stringify([
 			spawnDirs.map((d) => d.toFixed(3)),
 			flyingCount,
-			this.turrets.map((t) => [t.id, t.position.x, t.position.z, t.onPad]),
+			this.turrets.map((t) => [t.id, t.position.x, t.position.z, t.onPad, t.level, t.evolved]),
 			this.walls.map((w) => [w.id, w.ax, w.az, w.bx, w.bz]),
 			this.guideSelection,
 			paths.map((p) => [p.blocked, p.points.length])
