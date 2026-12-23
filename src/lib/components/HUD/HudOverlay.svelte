@@ -710,7 +710,7 @@
 			<div class="left-panel-main">
 				<div class="left-evo-column">
 					<div class="evo-hp-block">
-						<div class="evo-hp-label">HP</div>
+						<div class="evo-hp-label">HP{#if isDefense} · Lv.{level}{/if}</div>
 						<div class="evo-hp-values">
 							<span class="evo-hp-cur">{hp}</span>
 							<span class="evo-hp-sep">/</span>
@@ -932,6 +932,16 @@
 		>
 			<div class="pause-modal">
 				<h2 id="pause-title">{tr($locale, 'hud.pauseTitle')}</h2>
+				{#if pickedRows.length > 0}
+					<div class="pause-picked" aria-label={tr($locale, 'hud.pickedUpgradesAria')}>
+						{#each pickedRows as row (row.id)}
+							<span class="card-chip" title={row.name}>
+								<span class="chip-emoji">{row.emoji}</span>
+								<span class="chip-lv">Lv.{row.points}</span>
+							</span>
+						{/each}
+					</div>
+				{/if}
 				<p class="pause-hint">{tr($locale, 'hud.pauseHintEsc')}</p>
 				<div class="pause-settings-row">
 					<button
@@ -2450,6 +2460,160 @@
 		}
 		.defense-core-bar {
 			flex: 1 1 120px;
+		}
+	}
+
+	/* ── 디펜스 게임 모드(진입·전투): 필수 요소만, 한 줄 슬림 상단 바 ──────
+	 * 상단 바 한 줄(HP·레벨 | 코어·코인·시간·라운드 | 미니맵)만 상시 표시하고
+	 * 진화 프리뷰·획득 카드·범례·힌트는 숨긴다(카드는 일시정지 화면에서 확인).
+	 * 하단 풀폭 프레임도 없애 터치 컨트롤은 모서리에만 둔다. */
+	.hud.defense:not(.defense-map) .hud-top {
+		height: calc(env(safe-area-inset-top, 0px) + 54px);
+		box-sizing: border-box;
+		padding: calc(env(safe-area-inset-top, 0px) + 5px)
+			calc(env(safe-area-inset-right, 0px) + 10px) 5px
+			calc(env(safe-area-inset-left, 0px) + 10px);
+		align-items: center;
+	}
+	.hud.defense:not(.defense-map) .evo-wrap,
+	.hud.defense:not(.defense-map) .picked-cards-grid,
+	.hud.defense:not(.defense-map) .minimap-label,
+	.hud.defense:not(.defense-map) .exp-label {
+		display: none;
+	}
+	.hud.defense:not(.defense-map) .left-panel-main {
+		gap: 0;
+		align-items: center;
+	}
+	.hud.defense:not(.defense-map) .evo-hp-block {
+		width: 126px;
+		padding: 4px 9px 6px;
+	}
+	.hud.defense:not(.defense-map) .evo-hp-values {
+		font-size: 0.86rem;
+	}
+	.hud.defense:not(.defense-map) .evo-hp-bar {
+		margin-top: 3px;
+		height: 7px;
+	}
+	.hud.defense:not(.defense-map) .right-panel {
+		min-width: 0;
+	}
+	.hud.defense:not(.defense-map) .minimap-wrap,
+	.hud.defense:not(.defense-map) .minimap-canvas {
+		width: 44px;
+		height: 44px;
+	}
+	.hud.defense:not(.defense-map) .minimap-wrap {
+		border-radius: 10px;
+	}
+	/* 디펜스 정보는 별도 패널이 아니라 상단 바 가운데 한 줄 칩으로 통합 */
+	.hud.defense:not(.defense-map) .defense-top {
+		position: absolute;
+		top: calc(env(safe-area-inset-top, 0px) + 7px);
+		left: calc(env(safe-area-inset-left, 0px) + 150px);
+		right: calc(env(safe-area-inset-right, 0px) + 66px);
+		height: 40px;
+		flex-direction: row;
+		align-items: center;
+		gap: 10px;
+		padding: 0;
+		background: transparent;
+		border: none;
+		box-shadow: none;
+	}
+	.hud.defense:not(.defense-map) .defense-core-row {
+		flex: 1 1 auto;
+		gap: 7px;
+	}
+	.hud.defense:not(.defense-map) .defense-core-bar {
+		min-width: 34px;
+		height: 11px;
+	}
+	.hud.defense:not(.defense-map) .defense-core-hp {
+		font-size: 0.8rem;
+	}
+	.hud.defense:not(.defense-map) .defense-top .g-chip {
+		font-size: 0.76rem;
+		padding: 3px 8px 3px 4px;
+		white-space: nowrap;
+	}
+	.hud.defense:not(.defense-map) .defense-wave-row {
+		flex: 0 1 auto;
+		flex-wrap: nowrap;
+		gap: 6px;
+		font-size: 0.74rem;
+		white-space: nowrap;
+	}
+	/* 대기 중 다음 라운드 상세는 설치 모드에서 본다 — 진입 모드에선 숨김 */
+	.hud.defense-waiting:not(.defense-map) .defense-wave-info {
+		display: none;
+	}
+	/* EXP는 하단 가장자리 얇은 바만 */
+	.hud.defense:not(.defense-map) .exp-bar-wrap {
+		height: 6px;
+	}
+	/* 하단 풀폭 프레임 제거: 컨트롤은 모서리에만, 중앙은 비운다 */
+	.hud.defense:not(.defense-map)::after {
+		display: none;
+	}
+	/* 일시정지 화면의 획득 카드 목록 */
+	.pause-picked {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 5px;
+		margin: 4px 0 10px;
+	}
+	.pause-picked .card-chip {
+		min-width: 44px;
+		padding: 5px 4px;
+	}
+	/* 세로 화면: 상단 바 아래 슬림한 둘째 줄로 디펜스 칩을 내린다 */
+	@media (orientation: portrait) and (max-width: 640px) {
+		.hud.defense:not(.defense-map) .hud-top {
+			height: calc(env(safe-area-inset-top, 0px) + 50px);
+		}
+		.hud.defense:not(.defense-map) .evo-hp-block {
+			width: 108px;
+		}
+		.hud.defense:not(.defense-map) .minimap-wrap,
+		.hud.defense:not(.defense-map) .minimap-canvas {
+			width: 40px;
+			height: 40px;
+		}
+		.hud.defense:not(.defense-map) .defense-top {
+			top: calc(env(safe-area-inset-top, 0px) + 54px);
+			left: calc(env(safe-area-inset-left, 0px) + 8px);
+			right: calc(env(safe-area-inset-right, 0px) + 8px);
+			height: 34px;
+			gap: 6px;
+			padding: 0 8px;
+			background: var(--g-panel);
+			border: 1px solid var(--g-line-soft);
+			border-radius: 10px;
+		}
+		.hud.defense:not(.defense-map) .defense-core-row {
+			gap: 5px;
+		}
+		.hud.defense:not(.defense-map) .defense-core-hp {
+			font-size: 0.72rem;
+		}
+		.hud.defense:not(.defense-map) .defense-top .g-chip {
+			font-size: 0.68rem;
+			padding: 2px 6px 2px 3px;
+		}
+		.hud.defense:not(.defense-map) .defense-wave-row {
+			font-size: 0.68rem;
+			gap: 4px;
+		}
+		.hud.defense:not(.defense-map) .defense-wave-badge {
+			padding: 2px 6px;
+		}
+		/* 대기 액션 버튼은 상단 바 아래 중앙 (터치 컨트롤과 분리) */
+		.hud.defense-waiting:not(.defense-map) .defense-enter-actions {
+			bottom: auto;
+			top: calc(env(safe-area-inset-top, 0px) + 98px);
 		}
 	}
 </style>

@@ -975,7 +975,10 @@
 			'top'
 			'map'
 			'panel';
-		background: #060d18;
+		/* 루트는 투명해야 한다: 뒤의 3D 캔버스(탑다운 씬)가 맵 뷰포트
+		   영역으로 비쳐 보이는 구조라, 불투명 배경을 깔면 맵이 사라진다.
+		   상단 바·커맨드 패널만 각자 불투명 배경을 가진다. */
+		background: transparent;
 		touch-action: none;
 		user-select: none;
 		-webkit-user-select: none;
@@ -985,12 +988,13 @@
 	/* ── 상단 정보 바 ── */
 	.defense-map-top {
 		grid-area: top;
-		padding: calc(env(safe-area-inset-top, 0px) + 8px)
+		background: linear-gradient(165deg, #102036, #070f1c);
+		padding: calc(env(safe-area-inset-top, 0px) + 6px)
 			calc(env(safe-area-inset-right, 0px) + 12px) 8px
 			calc(env(safe-area-inset-left, 0px) + 12px);
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
+		gap: 3px;
 		border: none;
 		border-bottom: 2px solid var(--g-line);
 		border-radius: 0;
@@ -1105,7 +1109,7 @@
 		padding: 9px calc(env(safe-area-inset-right, 0px) + 12px)
 			calc(env(safe-area-inset-bottom, 0px) + 10px)
 			calc(env(safe-area-inset-left, 0px) + 12px);
-		background: var(--g-panel);
+		background: linear-gradient(165deg, #102036, #070f1c);
 		border-top: 2px solid var(--g-line);
 		box-shadow:
 			0 -6px 18px rgba(0, 0, 0, 0.5),
