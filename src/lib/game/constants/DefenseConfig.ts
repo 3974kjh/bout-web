@@ -10,6 +10,37 @@ export type DefenseTurretKind = Exclude<DefenseBuildKind, 'wall'>;
 export type DefensePhase = 'waiting' | 'wave';
 /** 대기 상태 보기: 2D 맵 설치 / 3D 맵 진입 */
 export type DefenseViewMode = 'map' | 'enter';
+/** 디펜스 난이도 4단계 — 중간(normal)이 기준 곡선이다 */
+export type DefenseDifficulty = 'easy' | 'normal' | 'hard' | 'hell';
+export const DEFENSE_DIFFICULTIES: Record<
+	DefenseDifficulty,
+	{ hpMult: number; atkMult: number; speedMult: number; coinMult: number; expMult: number }
+> = {
+	easy: { hpMult: 0.55, atkMult: 0.7, speedMult: 0.95, coinMult: 0.85, expMult: 0.85 },
+	normal: { hpMult: 1, atkMult: 1, speedMult: 1, coinMult: 1, expMult: 1 },
+	hard: { hpMult: 1.9, atkMult: 1.35, speedMult: 1.05, coinMult: 1.3, expMult: 1.25 },
+	hell: { hpMult: 2.8, atkMult: 1.8, speedMult: 1.1, coinMult: 1.55, expMult: 1.5 }
+};
+export const DEFENSE_DIFFICULTY_ORDER: DefenseDifficulty[] = ['easy', 'normal', 'hard', 'hell'];
+export function parseDefenseDifficulty(v: string | null | undefined): DefenseDifficulty {
+	return v === 'easy' || v === 'hard' || v === 'hell' ? v : 'normal';
+}
+/**
+ * 난이도 HP/공격 배율의 웨이브별 실효값. 초반 웨이브는 배율을 부분 적용해
+ * (W1 25% → W4 100%) 지옥에서도 첫 라운드부터 불가능해지지 않게 한다.
+ */
+export function defenseDifficultyScale(
+	difficulty: DefenseDifficulty,
+	wave: number
+): { hpMult: number; atkMult: number; speedMult: number } {
+	const d = DEFENSE_DIFFICULTIES[difficulty];
+	const ramp = Math.min(1, Math.max(1, wave) / 4);
+	return {
+		hpMult: 1 + (d.hpMult - 1) * ramp,
+		atkMult: 1 + (d.atkMult - 1) * ramp,
+		speedMult: 1 + (d.speedMult - 1) * ramp
+	};
+}
 /** 벽 방향: horizontal = 긴 축이 X, vertical = 긴 축이 Z */
 export type DefenseWallOrientation = 'horizontal' | 'vertical';
 
@@ -57,9 +88,9 @@ export const DEFENSE = {
 			damage: 30,
 			fireIntervalSec: 1.1,
 			projectileSpeed: 30,
-			splashRadius: 3.2,
+			splashRadius: 3.6,
 			/** 범위 피해 비율 (직격 대상 제외 주변 적) */
-			splashDamageRatio: 0.6,
+			splashDamageRatio: 0.75,
 			slowFactor: 1,
 			slowDurationMs: 0,
 			chainCount: 0,
@@ -107,8 +138,8 @@ export const DEFENSE = {
 	/** 타워 강화 단계 (index = level-1). 개념 효과도 단계마다 강해진다 */
 	turretLevels: [
 		{ damageMult: 1, rangeMult: 1, upgradeCost: 0 },
-		{ damageMult: 1.55, rangeMult: 1.22, upgradeCost: 40 },
-		{ damageMult: 2.3, rangeMult: 1.48, upgradeCost: 75 }
+		{ damageMult: 1.45, rangeMult: 1.22, upgradeCost: 40 },
+		{ damageMult: 2.05, rangeMult: 1.48, upgradeCost: 75 }
 	],
 	/**
 	 * Lv3 타워 진화 — 지상 모드/공중 모드 중 선택해 타입을 특화/변경한다.
@@ -120,7 +151,7 @@ export const DEFENSE = {
 		rangeMult: 1.15,
 		/** 지상 모드: 범위 반경 배율 + 추가 화력 */
 		groundSplashMult: 1.6,
-		groundDamageMult: 1.25,
+		groundDamageMult: 1.15,
 		/** 공중 모드: 더 강한 감속 + 빠른 연사 */
 		airSlowFactor: 0.4,
 		airFireIntervalMult: 0.75
@@ -133,8 +164,8 @@ export const DEFENSE = {
 		scale: 0.85,
 		flyHeight: 5.2,
 		/** 웨이브별 비행 비율: base + (wave-1)*perWave, 상한 max */
-		ratioBase: 0.08,
-		ratioPerWave: 0.03,
+		ratioBase: 0.11,
+		ratioPerWave: 0.025,
 		ratioMax: 0.3
 	},
 	wall: {
@@ -228,7 +259,10 @@ export interface DefenseWavePlan {
 	clearReward: number;
 }
 
-/** 웨이브 번호 → 구성/강화 곡선. 최소 5웨이브 이상 성립하도록 완만하게 오른다. */
+/** 웨이브 번호 → 구성/강화 곡선.
+ * 난이도 곡선: 적 HP는 이차 곡선으로 올라 타워 강화·진화·카드의 곱셈 성장을
+ * 따라잡는다. 최적 플레이 여유율(DPS/HP유입)이 초반 ~2.5에서 후반 2~3으로
+ * 수렴하도록 맞췄다 (sim-difficulty.py 검증). 선형 스케일이면 후반이 너무 쉽다. */
 export function defenseWavePlan(wave: number): DefenseWavePlan {
 	const w = Math.max(1, Math.floor(wave));
 	// 전투 12~15분 목표: 총량 16→64, 스폰 간격 1.2초와 함께 라운드 길이를 확보한다.
@@ -243,8 +277,8 @@ export function defenseWavePlan(wave: number): DefenseWavePlan {
 		flyingCount: Math.round(enemyCount * flyingRatio),
 		directionCount: w >= 6 ? 3 : w >= 3 ? 2 : 1,
 		hasBoss: w % DEFENSE.bossEveryWaves === 0,
-		hpScale: 1 + (w - 1) * 0.18,
-		attackScale: 1 + (w - 1) * 0.09,
+		hpScale: 1 + (w - 1) * 0.34 + (w - 1) ** 2 * 0.07,
+		attackScale: 1 + (w - 1) * 0.1 + (w - 1) ** 2 * 0.008,
 		speedScale: Math.min(1 + (w - 1) * 0.03, 1.3),
 		clearReward: DEFENSE.waveClearRewardBase + (w - 1) * DEFENSE.waveClearRewardPerWave
 	};
@@ -530,6 +564,8 @@ export interface DefenseHudState extends DefenseSnapshot {
 	spawnDirs: number[];
 	/** 설치 모드 전체 터렛 공격범위 표시 토글 (기본 꺼짐, 모드 전환에도 유지) */
 	showRanges: boolean;
+	/** 선택한 난이도 (설치 화면 칩 표시용) */
+	difficulty: DefenseDifficulty;
 	enemyCount: number;
 	flyingCount: number;
 	hasBoss: boolean;

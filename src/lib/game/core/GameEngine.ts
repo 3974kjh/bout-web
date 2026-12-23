@@ -18,7 +18,10 @@ import { WaveSystem } from '../systems/WaveSystem';
 import { DefenseSystem } from '../systems/DefenseSystem';
 import {
 	DEFENSE,
+	DEFENSE_DIFFICULTIES,
+	defenseDifficultyScale,
 	defenseWavePlan,
+	type DefenseDifficulty,
 	type DefenseBuildKind,
 	type DefensePhase,
 	type DefenseViewMode,
@@ -58,6 +61,8 @@ export type GameEngineOptions = {
 	onFirstFrameRendered?: () => void;
 	/** 기본값 survival. defense는 코어 디펜스 프로토타입 */
 	mode?: GameMode;
+	/** 디펜스 난이도 (기본 중간). 재시작해도 유지된다 */
+	difficulty?: DefenseDifficulty;
 };
 
 export class GameEngine {
@@ -83,6 +88,7 @@ export class GameEngine {
 
 	// ── 코어 디펜스 모드 상태 (서바이벌에서는 defense=null) ──
 	private readonly mode: GameMode;
+	private readonly defenseDifficulty: DefenseDifficulty;
 	private defense: DefenseSystem | null = null;
 	/** waiting: 라운드 대기(시간 제한 없음, 시작 버튼으로만 진행) / wave: 라운드 진행 */
 	private defensePhase: DefensePhase = 'waiting';
@@ -405,6 +411,7 @@ export class GameEngine {
 		this.container = container;
 		this.onFirstFrameRendered = options?.onFirstFrameRendered;
 		this.mode = options?.mode ?? 'survival';
+		this.defenseDifficulty = options?.difficulty ?? 'normal';
 
 		this.renderer = new THREE.WebGLRenderer({
 			antialias: this.quality.antialias,
@@ -569,6 +576,7 @@ export class GameEngine {
 				},
 				this.stage.structureBlockers()
 			);
+			this.defense.coinMult = DEFENSE_DIFFICULTIES[this.defenseDifficulty].coinMult;
 			this.defensePhase = 'waiting';
 			this.defenseView = 'map';
 			this.defenseWave = 1;
@@ -687,6 +695,7 @@ export class GameEngine {
 					: 0,
 			spawnDirs: [...this.spawnDirs],
 			showRanges: this.defenseShowRanges,
+			difficulty: this.defenseDifficulty,
 			enemyCount: plan.enemyCount,
 			flyingCount: plan.flyingCount,
 			hasBoss: plan.hasBoss,
@@ -1481,10 +1490,21 @@ export class GameEngine {
 				}
 				if (m.config.isBoss) this.camCtrl.shake(0.6, 500);
 
-				// EXP 조각 드롭
-				const baseExp = Math.max(3, Math.floor(m.maxHp / 8));
+				// EXP 조각 드롭. 디펜스는 적 HP 스케일(이차 곡선·난이도 배율)이
+				// 경험치를 폭증시키지 않게 기준 HP로 정규화하고 난이도 보상 배율만 곱한다.
+				let expHp = m.maxHp;
+				if (this.defense) {
+					const plan = defenseWavePlan(this.defenseWave);
+					const diff = defenseDifficultyScale(this.defenseDifficulty, this.defenseWave);
+					expHp = m.config.isBoss
+						? (this.defenseWave >= 10 ? 820 : 520)
+						: (m.maxHp / (plan.hpScale * diff.hpMult)) *
+							(1 + (this.defenseWave - 1) * 0.18);
+					expHp *= DEFENSE_DIFFICULTIES[this.defenseDifficulty].expMult;
+				}
+				const baseExp = Math.max(3, Math.floor(expHp / 8));
 				const numShards = m.config.isBoss ? 8 : Math.min(3, Math.ceil(m.config.scale));
-				const expPerShard = m.config.isBoss ? Math.floor(m.maxHp * 0.5 / numShards) : baseExp;
+				const expPerShard = m.config.isBoss ? Math.floor(expHp * 0.5 / numShards) : baseExp;
 				const px = m.group.position.x;
 				const pz = m.group.position.z;
 				for (let s = 0; s < numShards; s++) {
@@ -1528,6 +1548,7 @@ export class GameEngine {
 	private updateDefense(dt: number): void {
 		const defense = this.defense!;
 		const plan = defenseWavePlan(this.defenseWave);
+		const diff = defenseDifficultyScale(this.defenseDifficulty, this.defenseWave);
 
 		if (this.defensePhase === 'waiting') {
 			// 대기 상태(설치/맵 진입)에서는 경과 시간이 흐르지 않는다.
@@ -1595,10 +1616,10 @@ export class GameEngine {
 				this.spawnDefenseMonster(
 					{
 						name: '스카이 드론',
-						hp: Math.round(f.baseHp * plan.hpScale * (1 + overtimeBonus)),
-						attack: Math.round(f.baseAttack * plan.attackScale * (1 + overtimeBonus)),
+						hp: Math.round(f.baseHp * plan.hpScale * diff.hpMult * (1 + overtimeBonus)),
+						attack: Math.round(f.baseAttack * plan.attackScale * diff.atkMult * (1 + overtimeBonus)),
 						defense: 0,
-						speed: f.speed * plan.speedScale,
+						speed: f.speed * plan.speedScale * diff.speedMult,
 						detectionRange: 999,
 						attackRange: 2.6,
 						bodyColor: 0x3a2a5e,
@@ -1613,9 +1634,9 @@ export class GameEngine {
 			} else {
 				const cfg = this.waveSystem.getDefenseSpawnConfig(
 					this.defenseWave,
-					plan.hpScale * (1 + overtimeBonus),
-					plan.attackScale * (1 + overtimeBonus),
-					plan.speedScale
+					plan.hpScale * diff.hpMult * (1 + overtimeBonus),
+					plan.attackScale * diff.atkMult * (1 + overtimeBonus),
+					plan.speedScale * diff.speedMult
 				);
 				this.spawnDefenseMonster(cfg, false, spawnDir);
 			}
@@ -1624,8 +1645,14 @@ export class GameEngine {
 			this.bossSpawnTimer -= dt;
 			if (this.bossSpawnTimer <= 0) {
 				this.bossPending = false;
+				const bossCfg = this.waveSystem.getDefenseBossConfig(this.defenseWave);
 				this.spawnDefenseMonster(
-					this.waveSystem.getDefenseBossConfig(this.defenseWave),
+					{
+						...bossCfg,
+						hp: Math.round(bossCfg.hp * diff.hpMult),
+						attack: Math.round(bossCfg.attack * diff.atkMult),
+						speed: bossCfg.speed * diff.speedMult
+					},
 					true
 				);
 				EventBus.emit('boss-incoming');
@@ -1639,12 +1666,14 @@ export class GameEngine {
 			!this.isGameOver
 		) {
 			const noDamage = defense.coreHp >= this.waveCoreHpAtStart;
-			const reward = plan.clearReward + (noDamage ? DEFENSE.noDamageBonus : 0);
+			const coinMult = DEFENSE_DIFFICULTIES[this.defenseDifficulty].coinMult;
+			const noDamageReward = noDamage ? Math.round(DEFENSE.noDamageBonus * coinMult) : 0;
+			const reward = Math.round(plan.clearReward * coinMult) + noDamageReward;
 			defense.addCoins(reward);
 			EventBus.emit('defense-wave-clear', {
 				wave: this.defenseWave,
 				reward,
-				noDamageBonus: noDamage ? DEFENSE.noDamageBonus : 0
+				noDamageBonus: noDamageReward
 			});
 			if (this.defenseWave >= DEFENSE.finalWave) {
 				this.emitDefenseState();
@@ -2030,6 +2059,7 @@ export class GameEngine {
 			mechBase: shop.mechBase,
 			mode: this.mode,
 			defenseWave: this.mode === 'defense' ? this.defenseWave : undefined,
+			defenseDifficulty: this.mode === 'defense' ? this.defenseDifficulty : undefined,
 			coreDestroyed
 		});
 	}

@@ -307,11 +307,20 @@ export class DefenseSystem {
 
 	// ── 경제 ──────────────────────────────────────────────────────────────────
 
+	/** 난이도 코인 보상 배율 (엔진이 설정) */
+	coinMult = 1;
+
 	/** 처치 코인 드롭. 풀이 가득 차면 즉시 지급. */
 	dropCoinsForKill(m: Monster): void {
-		const value = m.config.isBoss
+		const baseValue = m.config.isBoss
 			? DEFENSE.coinPerBossKill
 			: DEFENSE.coinPerKill + (m.config.scale >= 1.7 ? DEFENSE.coinPerKillScaleBonus : 0);
+		// 소액 코인은 확률적 반올림으로 배율을 왜곡 없이 적용한다 (2코인 x 0.85 등)
+		const scaled = baseValue * this.coinMult;
+		const value = Math.max(
+			1,
+			Math.floor(scaled) + (Math.random() < scaled - Math.floor(scaled) ? 1 : 0)
+		);
 		const drops = m.config.isBoss ? 6 : 1;
 		const base = Math.floor(value / drops);
 		const remainder = value - base * drops;

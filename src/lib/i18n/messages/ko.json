@@ -52,7 +52,20 @@
 		"inputOpen": "조작 · 패드",
 		"guideOpen": "게임 가이드",
 		"defenseLabel": "코어 디펜스 (프로토타입)",
-		"defenseSub": "타워·벽으로 중앙 코어를 지키세요"
+		"defenseSub": "타워·벽으로 중앙 코어를 지키세요",
+		"defenseDiffTitle": "코어 디펜스 난이도 선택",
+		"defenseDiffSub": "어려울수록 적 체력·공격력이 오르고 코인·경험치 보상이 늘어납니다",
+		"defenseDiffEasy": "쉬움",
+		"defenseDiffEasyDesc": "처음이라면 여기서. 여유 있게 배치 연습",
+		"defenseDiffNormal": "중간",
+		"defenseDiffNormalDesc": "기준 난이도. 후반까지 긴장감 유지",
+		"defenseDiffHard": "어려움",
+		"defenseDiffHardDesc": "최적 배치와 수리가 필요한 수준",
+		"defenseDiffHell": "지옥",
+		"defenseDiffHellDesc": "완벽한 배치 없이는 코어가 버티지 못함",
+		"defenseDiffReward": "보상 ×{mult}",
+		"defenseDiffStart": "{name}으로 시작",
+		"defenseDiffClose": "닫기"
 	},
 	"hud": {
 		"levelUpTitle": "🌟 LEVEL UP — Lv.{level}",
@@ -383,6 +396,10 @@
 		"hideRanges": "공격범위 숨기기",
 		"trayCollapse": "건설 메뉴 접기",
 		"trayExpand": "건설 메뉴 펼치기",
-		"repairShort": "수리"
+		"repairShort": "수리",
+		"diffEasy": "쉬움",
+		"diffNormal": "중간",
+		"diffHard": "어려움",
+		"diffHell": "지옥"
 	}
 }

@@ -901,6 +901,14 @@
 						final: defenseState.finalWave
 					})}
 				</span>
+				<span class={['defense-diff-badge', `diff-chip--${defenseState.difficulty}`]}>
+					{tr(
+						$locale,
+						'defense.diff' +
+							defenseState.difficulty.charAt(0).toUpperCase() +
+							defenseState.difficulty.slice(1)
+					)}
+				</span>
 				{#if defenseState.phase === 'waiting'}
 					<span class="defense-prep">{tr($locale, 'defense.waiting')}</span>
 					<span class="defense-wave-info">
@@ -2377,6 +2385,15 @@
 		letter-spacing: 0.03em;
 		white-space: nowrap;
 	}
+	.defense-diff-badge {
+		font-weight: 900;
+		letter-spacing: 0.08em;
+		font-size: 0.78rem;
+	}
+	.diff-chip--easy { color: #3fe07c; }
+	.diff-chip--normal { color: #33ccff; }
+	.diff-chip--hard { color: #ff9a3c; }
+	.diff-chip--hell { color: #ff5566; }
 	.defense-prep {
 		color: #8dffb0;
 		font-weight: 800;

@@ -173,8 +173,8 @@ export class WaveSystem {
 		const t = BOSS_TEMPLATES[final ? 1 : 0];
 		return {
 			...t,
-			hp: final ? 820 : 520,
-			attack: final ? 48 : 32,
+			hp: final ? 2200 : 900,
+			attack: final ? 60 : 38,
 			defense: final ? 20 : 14
 		};
 	}

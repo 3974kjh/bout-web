@@ -947,6 +947,14 @@
 				</span>
 			</div>
 			<div class="defense-map-stats">
+				<span class={['g-chip', 'diff-chip', `diff-chip--${defense.difficulty}`]}>
+					{tr(
+						$locale,
+						'defense.diff' +
+							defense.difficulty.charAt(0).toUpperCase() +
+							defense.difficulty.slice(1)
+					)}
+				</span>
 				<span class={['g-chip', { pop: coinPop }]}><i class="g-coin-ic"></i><span class="g-num">{defense.coins}</span></span>
 				<span class={['g-chip', { danger: coreDanger }]}>
 					<i class="g-core-ic"></i><span class="g-num">{defense.coreHp}/{defense.coreMaxHp}</span>
@@ -1392,6 +1400,11 @@
 		gap: 7px;
 		flex: 0 1 auto;
 	}
+	.diff-chip { font-weight: 900; letter-spacing: 0.08em; }
+	.diff-chip--easy { color: #3fe07c; }
+	.diff-chip--normal { color: #33ccff; }
+	.diff-chip--hard { color: #ff9a3c; }
+	.diff-chip--hell { color: #ff5566; }
 	.defense-map-stats .g-icon-btn {
 		width: 40px;
 		height: 40px;
@@ -2492,7 +2505,7 @@
 	/* 폰 세로: 하단 건설 트레이 (건설 1줄 + 도구/보기/진행 1줄) */
 	@media (max-width: 900px) and (orientation: portrait) {
 		.defense-command-panel { overflow: visible; max-height: none; }
-		.defense-map-stats .g-chip:nth-child(3) { display: none; }
+		.defense-map-stats .g-chip:nth-child(4) { display: none; }
 		.defense-panel-main {
 			flex-wrap: wrap;
 			justify-content: stretch;

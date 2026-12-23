@@ -217,10 +217,10 @@ const DEFENSE_UPGRADES: UpgradeCardDef[] = [
 	{
 		id: 'turret_damage',
 		name: '타워 화력 강화',
-		description: '모든 타워 데미지 +35%',
+		description: '모든 타워 데미지 +28%',
 		emoji: '🗼',
 		rarity: 'rare',
-		apply: (u) => { u.turretDamageMult *= 1.35; }
+		apply: (u) => { u.turretDamageMult *= 1.28; }
 	},
 	{
 		id: 'turret_range',

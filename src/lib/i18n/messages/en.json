@@ -52,7 +52,20 @@
 		"inputOpen": "Controls · Gamepad",
 		"guideOpen": "Game Guide",
 		"defenseLabel": "Core Defense (Prototype)",
-		"defenseSub": "Defend the central core with towers and walls"
+		"defenseSub": "Defend the central core with towers and walls",
+		"defenseDiffTitle": "Core Defense — Select Difficulty",
+		"defenseDiffSub": "Higher difficulty raises enemy HP/attack and coin/EXP rewards",
+		"defenseDiffEasy": "Easy",
+		"defenseDiffEasyDesc": "Start here. Relaxed placement practice",
+		"defenseDiffNormal": "Normal",
+		"defenseDiffNormalDesc": "Baseline difficulty, tense to the end",
+		"defenseDiffHard": "Hard",
+		"defenseDiffHardDesc": "Needs optimal placement and repairs",
+		"defenseDiffHell": "Hell",
+		"defenseDiffHellDesc": "The core falls without a perfect setup",
+		"defenseDiffReward": "Rewards ×{mult}",
+		"defenseDiffStart": "Start on {name}",
+		"defenseDiffClose": "Close"
 	},
 	"hud": {
 		"levelUpTitle": "🌟 LEVEL UP — Lv.{level}",
@@ -420,6 +433,10 @@
 		"hideRanges": "Hide turret ranges",
 		"trayCollapse": "Hide build menu",
 		"trayExpand": "Show build menu",
-		"repairShort": "Repair"
+		"repairShort": "Repair",
+		"diffEasy": "Easy",
+		"diffNormal": "Normal",
+		"diffHard": "Hard",
+		"diffHell": "Hell"
 	}
 }

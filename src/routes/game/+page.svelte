@@ -5,6 +5,7 @@
 	import { EventBus } from '$lib/game/bridge/EventBus';
 	import { warmupSfx } from '$lib/audio/sfx';
 	import { locale, translate as tr } from '$lib/i18n';
+	import { parseDefenseDifficulty } from '$lib/game/constants/DefenseConfig';
 	import {
 		perfOverlayEnabled,
 		perfSnapshot,
@@ -18,6 +19,10 @@
 		browser && new URLSearchParams(window.location.search).get('mode') === 'defense'
 			? 'defense'
 			: 'survival';
+	/** ?difficulty=easy|normal|hard|hell (디펜스 전용, 기본 중간) */
+	const difficulty = parseDefenseDifficulty(
+		browser ? new URLSearchParams(window.location.search).get('difficulty') : null
+	);
 	let engine: { destroy: () => void } | null = $state(null);
 	/** 설정 로드·엔진 생성·첫 WebGL 프레임까지 */
 	let bootLoading = $state(true);
@@ -60,6 +65,7 @@
 
 			engine = new GameEngine(gameContainer, {
 				mode,
+				difficulty,
 				onFirstFrameRendered: () => {
 					clearBootFailSafe();
 					bootLoading = false;
