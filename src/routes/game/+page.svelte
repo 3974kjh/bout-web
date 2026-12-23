@@ -5,6 +5,7 @@
 	import { EventBus } from '$lib/game/bridge/EventBus';
 	import { warmupSfx } from '$lib/audio/sfx';
 	import { locale, translate as tr } from '$lib/i18n';
+	import { parseDefenseDifficulty } from '$lib/game/constants/DefenseConfig';
 	import {
 		perfOverlayEnabled,
 		perfSnapshot,
@@ -13,6 +14,15 @@
 	} from '$lib/game/debug/perfStats';
 
 	let gameContainer: HTMLDivElement | undefined = $state();
+	/** ?mode=defense 면 코어 디펜스 프로토타입, 그 외 서바이벌 */
+	const mode: 'survival' | 'defense' =
+		browser && new URLSearchParams(window.location.search).get('mode') === 'defense'
+			? 'defense'
+			: 'survival';
+	/** ?difficulty=easy|normal|hard|hell (디펜스 전용, 기본 중간) */
+	const difficulty = parseDefenseDifficulty(
+		browser ? new URLSearchParams(window.location.search).get('difficulty') : null
+	);
 	let engine: { destroy: () => void } | null = $state(null);
 	/** 설정 로드·엔진 생성·첫 WebGL 프레임까지 */
 	let bootLoading = $state(true);
@@ -54,6 +64,8 @@
 			}, 25_000);
 
 			engine = new GameEngine(gameContainer, {
+				mode,
+				difficulty,
 				onFirstFrameRendered: () => {
 					clearBootFailSafe();
 					bootLoading = false;
@@ -77,7 +89,7 @@
 <div class="game-page">
 	<div class="game-wrapper">
 		<div bind:this={gameContainer} class="game-canvas"></div>
-		<HudOverlay />
+		<HudOverlay {mode} />
 		{#if $perfOverlayEnabled}
 			<div class="game-perf-overlay" aria-hidden="true">
 				<div class="game-perf-overlay__title">perf (?perf=1)</div>

@@ -50,6 +50,9 @@ export interface PlayerUpgrades {
 	maxHpMult: number;
 	pendingHealPct: number;
 	dashCooldownMult: number; // 대쉬 쿨타임 배율 (0 < x ≤ 1)
+	/** 코어 디펜스 포탑 강화 (서바이벌에서는 미사용) */
+	turretDamageMult: number;
+	turretRangeMult: number;
 }
 
 export interface MonsterConfig {
@@ -65,6 +68,9 @@ export interface MonsterConfig {
 	scale: number;
 	isBoss?: boolean;
 	isRanged?: boolean;
+	/** 비행 적 (코어 디펜스 전용) — 벽/지형 위를 통과한다 */
+	isFlying?: boolean;
+	flyHeight?: number;
 	projectileSpeed?: number;
 	fireRateMs?: number;
 	// 보스 전용: AOE 공격

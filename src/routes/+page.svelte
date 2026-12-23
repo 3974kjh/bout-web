@@ -13,8 +13,24 @@
 	import { locale, translate as tr } from '$lib/i18n';
 	import { inputSettings } from '$lib/stores/inputSettings';
 	import { formatKeyboardCode } from '$lib/input/keyCodeLabel';
+	import {
+		DEFENSE_DIFFICULTIES,
+		DEFENSE_DIFFICULTY_ORDER,
+		type DefenseDifficulty
+	} from '$lib/game/constants/DefenseConfig';
 
 	let audioSettingsOpen = $state(false);
+	let defenseDiffOpen = $state(false);
+	let selectedDifficulty = $state<DefenseDifficulty>('normal');
+	const DIFF_KEYS: Record<DefenseDifficulty, { name: string; desc: string }> = {
+		easy: { name: 'home.defenseDiffEasy', desc: 'home.defenseDiffEasyDesc' },
+		normal: { name: 'home.defenseDiffNormal', desc: 'home.defenseDiffNormalDesc' },
+		hard: { name: 'home.defenseDiffHard', desc: 'home.defenseDiffHardDesc' },
+		hell: { name: 'home.defenseDiffHell', desc: 'home.defenseDiffHellDesc' }
+	};
+	function startDefense(): void {
+		void goto(`/game?mode=defense&difficulty=${selectedDifficulty}`);
+	}
 	let gameGuideOpen = $state(false);
 	let inputSettingsOpen = $state(false);
 
@@ -31,6 +47,12 @@
 		};
 	});
 </script>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (defenseDiffOpen && e.key === 'Escape') defenseDiffOpen = false;
+	}}
+/>
 
 <main class="landing">
 	<div class="bg-quad-wrap" aria-hidden="true">
@@ -70,6 +92,16 @@
 				<button type="button" class="cta" onclick={() => goto('/game')}>
 					<span class="cta-label">{tr($locale, 'home.ctaLabel')}</span>
 					<span class="cta-sub">{tr($locale, 'home.ctaSub')}</span>
+				</button>
+				<button
+					type="button"
+					class="btn-shop"
+					onclick={() => (defenseDiffOpen = true)}
+				>
+					<span class="btn-shop-row">
+						<span class="btn-shop-label">{tr($locale, 'home.defenseLabel')}</span>
+					</span>
+					<span class="btn-shop-hint">{tr($locale, 'home.defenseSub')}</span>
 				</button>
 				<button type="button" class="btn-shop" onclick={() => goto('/shop')}>
 					<span class="btn-shop-row">
@@ -231,6 +263,62 @@
 			{/if}
 		</div>
 	</section>
+
+{#if defenseDiffOpen}
+		<div
+			class="diff-overlay"
+			role="dialog"
+			aria-modal="true"
+			aria-label={tr($locale, 'home.defenseDiffTitle')}
+		>
+			<button
+				type="button"
+				class="diff-backdrop"
+				aria-label={tr($locale, 'home.defenseDiffClose')}
+				onclick={() => (defenseDiffOpen = false)}
+			></button>
+			<div class="diff-panel">
+				<h2 class="diff-title">{tr($locale, 'home.defenseDiffTitle')}</h2>
+				<p class="diff-sub">{tr($locale, 'home.defenseDiffSub')}</p>
+				<div class="diff-grid" role="radiogroup" aria-label={tr($locale, 'home.defenseDiffTitle')}>
+					{#each DEFENSE_DIFFICULTY_ORDER as diff, i (diff)}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={selectedDifficulty === diff}
+							class={['diff-card', `diff-card--${diff}`, { selected: selectedDifficulty === diff }]}
+							onclick={() => (selectedDifficulty = diff)}
+						>
+							<span class="diff-pips" aria-hidden="true">
+								{#each [0, 1, 2, 3] as pip (pip)}
+									<i class={{ on: pip <= i }}></i>
+								{/each}
+							</span>
+							<span class="diff-name">{tr($locale, DIFF_KEYS[diff].name)}</span>
+							<span class="diff-desc">{tr($locale, DIFF_KEYS[diff].desc)}</span>
+							<span class="diff-reward">
+								{tr($locale, 'home.defenseDiffReward', {
+									mult: DEFENSE_DIFFICULTIES[diff].coinMult
+								})}
+							</span>
+						</button>
+					{/each}
+				</div>
+				<button type="button" class="diff-start" onclick={startDefense}>
+					{tr($locale, 'home.defenseDiffStart', {
+						name: tr($locale, DIFF_KEYS[selectedDifficulty].name)
+					})}
+				</button>
+				<button
+					type="button"
+					class="diff-close"
+					onclick={() => (defenseDiffOpen = false)}
+				>
+					{tr($locale, 'home.defenseDiffClose')}
+				</button>
+			</div>
+		</div>
+	{/if}
 
 	<AudioSettingsModal bind:open={audioSettingsOpen} layer="landing" />
 	<GameGuideModal bind:open={gameGuideOpen} layer="landing" />
@@ -1154,5 +1242,160 @@
 		.hud-hint {
 			display: none;
 		}
+	}
+
+	/* 코어 디펜스 난이도 선택 모달 */
+	.diff-overlay {
+		position: fixed;
+		inset: 0;
+		z-index: 60;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: calc(env(safe-area-inset-top, 0px) + 12px) 12px
+			calc(env(safe-area-inset-bottom, 0px) + 12px);
+		box-sizing: border-box;
+	}
+	.diff-backdrop {
+		position: absolute;
+		inset: 0;
+		border: none;
+		background: rgba(2, 6, 14, 0.78);
+		backdrop-filter: blur(3px);
+		cursor: pointer;
+	}
+	.diff-panel {
+		position: relative;
+		width: min(560px, 100%);
+		max-height: 100%;
+		overflow-y: auto;
+		box-sizing: border-box;
+		padding: 20px 18px 16px;
+		border-radius: 10px;
+		background: linear-gradient(180deg, rgba(4, 24, 44, 0.97), rgba(2, 12, 26, 0.98));
+		box-shadow:
+			inset 0 0 0 1px rgba(0, 200, 255, 0.4),
+			0 18px 50px rgba(0, 0, 0, 0.6);
+		color: #e8f4ff;
+	}
+	.diff-title {
+		margin: 0 0 4px;
+		font-size: 1.05rem;
+		font-weight: 900;
+		letter-spacing: 0.12em;
+		text-align: center;
+	}
+	.diff-sub {
+		margin: 0 0 14px;
+		font-size: 0.72rem;
+		font-weight: 600;
+		color: rgba(150, 200, 230, 0.75);
+		text-align: center;
+		line-height: 1.45;
+	}
+	.diff-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+	}
+	.diff-card {
+		--diff-color: #33ccff;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 5px;
+		min-height: 104px;
+		padding: 12px 12px 10px;
+		border: none;
+		border-radius: 8px;
+		cursor: pointer;
+		text-align: left;
+		color: #dcefff;
+		background: linear-gradient(180deg, rgba(0, 28, 52, 0.75), rgba(0, 12, 26, 0.92));
+		box-shadow: inset 0 0 0 1px rgba(0, 200, 255, 0.25);
+		transition: box-shadow 0.15s ease, transform 0.15s ease;
+	}
+	.diff-card--easy { --diff-color: #3fe07c; }
+	.diff-card--normal { --diff-color: #33ccff; }
+	.diff-card--hard { --diff-color: #ff9a3c; }
+	.diff-card--hell { --diff-color: #ff4455; }
+	.diff-card:hover { transform: translateY(-1px); }
+	.diff-card.selected {
+		box-shadow:
+			inset 0 0 0 2px var(--diff-color),
+			0 0 18px color-mix(in srgb, var(--diff-color) 45%, transparent);
+	}
+	.diff-pips { display: inline-flex; gap: 4px; }
+	.diff-pips i {
+		width: 16px;
+		height: 5px;
+		border-radius: 2px;
+		background: rgba(150, 200, 230, 0.22);
+		transform: skewX(-18deg);
+	}
+	.diff-pips i.on { background: var(--diff-color); box-shadow: 0 0 6px var(--diff-color); }
+	.diff-name {
+		font-size: 1rem;
+		font-weight: 900;
+		letter-spacing: 0.14em;
+		color: var(--diff-color);
+	}
+	.diff-desc {
+		font-size: 0.7rem;
+		font-weight: 600;
+		line-height: 1.4;
+		color: rgba(190, 220, 245, 0.8);
+		flex: 1;
+	}
+	.diff-reward {
+		font-size: 0.72rem;
+		font-weight: 900;
+		color: #ffd75e;
+	}
+	.diff-start {
+		width: 100%;
+		min-height: 52px;
+		margin-top: 14px;
+		border: none;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 0.95rem;
+		font-weight: 900;
+		letter-spacing: 0.14em;
+		color: #eafff2;
+		background: linear-gradient(165deg, rgba(0, 160, 90, 0.55), rgba(0, 80, 50, 0.95));
+		box-shadow:
+			inset 0 0 0 1px rgba(63, 224, 124, 0.55),
+			0 0 24px rgba(0, 200, 110, 0.25);
+	}
+	.diff-close {
+		width: 100%;
+		min-height: 44px;
+		margin-top: 8px;
+		border: none;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 0.8rem;
+		font-weight: 800;
+		letter-spacing: 0.12em;
+		color: rgba(184, 236, 255, 0.85);
+		background: rgba(0, 28, 52, 0.6);
+		box-shadow: inset 0 0 0 1px rgba(0, 200, 255, 0.3);
+	}
+	@media (max-width: 420px) {
+		.diff-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+		.diff-card { min-height: 96px; padding: 10px; }
+		.diff-name { font-size: 0.92rem; }
+	}
+	@media (max-height: 500px) {
+		.diff-panel { padding: 12px 14px 10px; }
+		.diff-card { min-height: 84px; }
+		.diff-sub { margin-bottom: 10px; }
+	}
+	/* 가로 폰: 4열로 펼쳐 스크롤 없이 한 화면에 */
+	@media (max-height: 500px) and (min-width: 700px) {
+		.diff-panel { width: min(780px, 100%); }
+		.diff-grid { grid-template-columns: repeat(4, 1fr); }
+		.diff-card { min-height: 96px; }
 	}
 </style>

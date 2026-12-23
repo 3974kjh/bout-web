@@ -11,6 +11,13 @@
 | `upgrade-chosen` | `{ id: string }` | 레벨업/필드 보급 모달에서 선택한 업그레이드 카드 id |
 | `game-pause-set` | `{ paused: boolean }` | ESC 일시정지 등 |
 | `restart-game` | (없음) | 게임 오버 후 재시작 — 엔진이 루프·씬 재초기화 |
+| `defense-build-at` | `{ kind, x, z, orientation }` | 코어 디펜스: 대기 상태 2D 맵에서 탭한 공간에 즉시 설치 (격자/패드 스냅) |
+| `defense-repair` | (없음) | 코어 디펜스: 코어 수리 (대기 상태만) |
+| `defense-reclaim` | `{ id: number }` | 코어 디펜스: 선택한 구조물 회수 (대기 상태만) |
+| `defense-upgrade` | `{ id: number }` | 코어 디펜스: 선택한 벽/타워 강화 (대기 상태만) |
+| `defense-evolve` | `{ id: number, mode: 'ground'\|'air' }` | 코어 디펜스: Lv3 타워 진화 모드 선택 (대기 상태만) |
+| `defense-view-mode` | `{ view: 'map'\|'enter' }` | 코어 디펜스: 대기 상태 보기 전환 (2D 설치 / 3D 진입) |
+| `defense-start-round` | (없음) | 코어 디펜스: 라운드 시작 버튼 — 대기 상태에서만, 자동 진행 없음 |
 
 ---
 
@@ -31,7 +38,11 @@
 | `boss-cleared` | (없음) | 보스 격파·HP 회복 연출 |
 | `kill-streak` | `{ streak: number }` | 연속 처치 |
 | `damage-number` | `{ pos: THREE.Vector3, amount: number, type: 'deal'\|'take'\|'heal' }` | 부유 데미지 숫자 |
-| `game-over` | 아래 표 참고 | 사망 시 최종 통계·점수 |
+| `game-over` | 아래 표 참고 | 사망 시 최종 통계·점수 (`mode`, `coreDestroyed` 포함) |
+| `defense-state` | `DefenseHudState` (coins, coreHp, wave, phase, view, elapsedSec, turrets, walls, pads, paths, ...) | 코어 디펜스 HUD/2D 맵 상태 (250ms throttle, paths는 대기 상태만) |
+| `defense-feedback` | `{ kind: string }` | 건설/수리/회수 성공·거부 사유 토스트 |
+| `defense-wave-start` | `{ wave, spawnDirs }` | 웨이브 시작 + 스폰 방향 |
+| `defense-wave-clear` | `{ wave, reward, noDamageBonus }` | 웨이브 클리어 보상 |
 
 ### `game-over` 페이로드
 
