@@ -904,6 +904,9 @@
 	<!-- 건설 그룹: 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
 	<div class={['defense-section', 'defense-section--build', { 'guide-glow': !hasStructures, 'build-pop': buildPop }]}>
 		<div class="defense-section-title">{tr($locale, 'defense.sectionBuild')}</div>
+		{#if !hasStructures}
+			<p class="defense-guide-hint">{tr($locale, 'defense.guideBuild')}</p>
+		{/if}
 	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.sectionBuild')}>
 		{#each palette as item (item.tool)}
 			<button
@@ -1841,5 +1844,60 @@
 		.defense-section--build.guide-glow,
 		.defense-start-btn::after,
 		.threat-badge.boss { animation: none; }
+	}
+
+	/* 리뷰 루프1: 가로 패널에서 진행(라운드 시작)은 스크롤과 무관하게 하단 고정 */
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-section--progress {
+			position: sticky;
+			bottom: 0;
+			z-index: 2;
+			background:
+				linear-gradient(135deg, rgba(63, 224, 124, 0.3) 0 10px, transparent 10px),
+				linear-gradient(180deg, #12263f, #0a1828);
+			box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.55);
+		}
+	}
+
+	/* 리뷰 루프2: 살 수 있는 건설 카드는 종류 색 테두리로 먼저 눈에 띄게 */
+	.palette-btn:not(.unaffordable):not(.active):not(:disabled) {
+		border-color: color-mix(in srgb, var(--kind) 55%, transparent);
+	}
+	.palette-btn:not(.unaffordable):not(.active):not(:disabled):hover {
+		filter: brightness(1.12);
+	}
+
+	/* 리뷰 루프3: 일시정지 터치 타깃 44px, 선택 섹션 상단 고정, 첫 건설 안내 */
+	.defense-map-stats .g-icon-btn {
+		width: 44px;
+		height: 44px;
+		min-width: 44px;
+	}
+	.defense-guide-hint {
+		margin: 0;
+		font-size: 0.72rem;
+		font-weight: 800;
+		line-height: 1.35;
+		color: #ffe9a8;
+		text-shadow: 0 0 8px rgba(255, 211, 77, 0.35);
+	}
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-section--select {
+			position: sticky;
+			top: 0;
+			z-index: 2;
+			background:
+				linear-gradient(135deg, rgba(255, 211, 77, 0.3) 0 10px, transparent 10px),
+				linear-gradient(180deg, #12263f, #0a1828);
+			box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+		}
+	}
+
+	/* 리뷰 루프4: 선택한 게 없을 때는 안내 섹션을 고정하지 않아 스크롤 공간 확보 */
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-section--select.defense-select-none {
+			position: static;
+			box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 4px 14px rgba(0, 0, 0, 0.3);
+		}
 	}
 </style>

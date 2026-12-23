@@ -2899,4 +2899,89 @@
 		color: #ff9d8a;
 		text-shadow: 0 0 10px rgba(255, 90, 77, 0.8);
 	}
+
+	/* 리뷰 루프1: 칩 패널 과폭 제한 + 세로 대기 배너/액션 겹침 해소 */
+	.hud.defense:not(.defense-map) .defense-top {
+		left: 50%;
+		right: auto;
+		transform: translateX(-50%);
+		width: min(560px, calc(100vw - 484px));
+	}
+	@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+		.hud.defense:not(.defense-map) .defense-top {
+			width: min(560px, calc(100vw - 394px));
+		}
+	}
+	@media (orientation: portrait) and (max-width: 640px) {
+		.hud.defense:not(.defense-map) .defense-top {
+			left: calc(env(safe-area-inset-left, 0px) + 10px);
+			right: calc(env(safe-area-inset-right, 0px) + 10px);
+			transform: none;
+			width: auto;
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-banner {
+			top: calc(env(safe-area-inset-top, 0px) + 268px);
+		}
+		.hud.defense-waiting:not(.defense-map) .defense-toast {
+			top: calc(env(safe-area-inset-top, 0px) + 324px);
+		}
+	}
+
+	/* 리뷰 루프2: 칩 패널은 위젯 사이 가용 영역 안에서만 중앙 정렬,
+	   좁은 화면에서는 코어 라벨을 접어 내용 넘침 방지 */
+	.hud.defense:not(.defense-map) .defense-top {
+		left: calc(env(safe-area-inset-left, 0px) + 276px);
+		right: calc(env(safe-area-inset-right, 0px) + 196px);
+		transform: none;
+		width: auto;
+		max-width: 560px;
+		margin-inline: auto;
+		overflow: hidden;
+	}
+	@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+		.hud.defense:not(.defense-map) .defense-top {
+			left: calc(env(safe-area-inset-left, 0px) + 230px);
+			right: calc(env(safe-area-inset-right, 0px) + 152px);
+			width: auto;
+		}
+		.hud.defense:not(.defense-map) .defense-core-label {
+			display: none;
+		}
+		.hud.defense:not(.defense-map) .defense-core-bar {
+			min-width: 24px;
+		}
+		/* 획득 카드가 많아도 캐릭터 패널이 화면을 덮지 않게 */
+		.picked-cards-grid {
+			max-height: 84px;
+			overflow-y: auto;
+			pointer-events: auto;
+			scrollbar-width: none;
+		}
+		.picked-cards-grid::-webkit-scrollbar { display: none; }
+	}
+	@media (orientation: portrait) and (max-width: 640px) {
+		.hud.defense:not(.defense-map) .defense-top {
+			left: calc(env(safe-area-inset-left, 0px) + 10px);
+			right: calc(env(safe-area-inset-right, 0px) + 10px);
+			max-width: none;
+			margin-inline: 0;
+		}
+	}
+
+	/* 리뷰 루프3: 821~1024px 구간도 위젯 축소해 중앙 정보와 겹치지 않게 */
+	@media (max-width: 1024px) and (min-width: 821px) and (min-height: 501px) {
+		.left-panel { padding: 6px; }
+		.left-evo-column { width: 196px; max-width: 196px; }
+		.evo-wrap { flex-basis: 62px; width: 62px; height: 62px; }
+		.picked-cards-grid { width: 196px; max-height: 84px; overflow-y: auto; pointer-events: auto; scrollbar-width: none; }
+		.minimap-wrap, .minimap-canvas,
+		.hud.defense:not(.defense-map) .minimap-wrap,
+		.hud.defense:not(.defense-map) .minimap-canvas { width: 128px; height: 128px; }
+		.center-panel { max-width: min(320px, calc(100vw - 390px)); }
+		.hud.defense:not(.defense-map) .defense-top {
+			left: calc(env(safe-area-inset-left, 0px) + 230px);
+			right: calc(env(safe-area-inset-right, 0px) + 152px);
+		}
+		.hud.defense:not(.defense-map) .defense-core-label { display: none; }
+	}
 </style>

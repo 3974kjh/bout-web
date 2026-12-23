@@ -408,6 +408,7 @@
 		"sectionSelect": "Selection",
 		"sectionView": "View",
 		"sectionProgress": "Progress",
-		"selectNone": "Select a structure on the map to see its info and actions"
+		"selectNone": "Select a structure on the map to see its info and actions",
+		"guideBuild": "Pick a tower or wall and place it on the map first"
 	}
 }
