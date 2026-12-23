@@ -372,6 +372,12 @@
 		"sectionView": "보기",
 		"sectionProgress": "진행",
 		"selectNone": "맵에서 구조물을 선택하면 정보와 액션이 표시됩니다",
-		"guideBuild": "먼저 타워나 벽을 골라 맵에 설치하세요"
+		"guideBuild": "먼저 타워나 벽을 골라 맵에 설치하세요",
+		"selectActionHint": "맵 위 아이콘으로 바로 강화·이동·회수할 수 있어요",
+		"escCancel": "선택 취소",
+		"moveFreeShort": "무료",
+		"evolveAirShort": "공중 진화",
+		"evolveGroundShort": "지상 진화",
+		"repairShort": "수리"
 	}
 }

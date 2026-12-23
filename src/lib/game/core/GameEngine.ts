@@ -260,7 +260,9 @@ export class GameEngine {
 		if (!this.defense || this.isGameOver || this.isEscapePaused || this.isLevelUpPaused) {
 			return false;
 		}
-		if (this.defensePhase !== 'waiting') {
+		if (this.defensePhase !== 'waiting' || this.defenseView !== 'map') {
+			// 라운드 진행 중·맵 진입(3D) 모드에서는 건설/강화/제거/이동 전부 금지.
+			// 오직 라운드 종료 후 대기 상태의 설치 모드에서만 가능하다.
 			EventBus.emit('defense-feedback', { kind: 'waiting-only' });
 			return false;
 		}
@@ -565,11 +567,28 @@ export class GameEngine {
 		if (this.defense) this.emitDefenseState();
 	}
 
+	/**
+	 * 라운드마다 적 진입 시작 위치(방향)를 랜덤으로 정한다.
+	 * 대기(설치) 상태에서 미리 확정돼 예고(마커·레이저 경로·방향 표시)에 반영되고,
+	 * 라운드 시작 시점에는 바뀌지 않는다. 직전 라운드 방향과 너무 가까우면
+	 * (약 50° 이내) 다시 뽑아 체감상 같은 방향 반복을 피한다.
+	 */
 	private pickSpawnDirs(count: number): number[] {
-		const base = Math.random() * Math.PI * 2;
-		const dirs: number[] = [];
-		for (let i = 0; i < count; i++) {
-			dirs.push(base + (i * Math.PI * 2) / count + (Math.random() - 0.5) * 0.5);
+		const prev = this.spawnDirs;
+		const angDist = (a: number, b: number) => {
+			const d = Math.abs(((a - b) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+			return Math.min(d, Math.PI * 2 - d);
+		};
+		let dirs: number[] = [];
+		for (let attempt = 0; attempt < 12; attempt++) {
+			const base = Math.random() * Math.PI * 2;
+			dirs = [];
+			for (let i = 0; i < count; i++) {
+				dirs.push(base + (i * Math.PI * 2) / count + (Math.random() - 0.5) * 0.5);
+			}
+			if (prev.length === 0 || dirs.every((d) => prev.every((pd) => angDist(d, pd) > 0.9))) {
+				break;
+			}
 		}
 		return dirs;
 	}
@@ -1614,7 +1633,7 @@ export class GameEngine {
 
 	private spawnDefenseMonster(config: MonsterConfig, isBoss: boolean): void {
 		const dir = this.spawnDirs[Math.floor(Math.random() * this.spawnDirs.length)] ?? 0;
-		const angle = dir + (Math.random() - 0.5) * 0.7;
+		const angle = dir + (Math.random() - 0.5) * 0.36;
 		const radius = DEFENSE.spawnRingRadius + (Math.random() - 0.5) * 10;
 		const b = this.stage.bounds;
 		const pos = new THREE.Vector3(

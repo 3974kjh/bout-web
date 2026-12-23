@@ -28,6 +28,7 @@
 	let selected = $state<{ type: 'turret' | 'wall' | 'core'; id: number } | null>(null);
 	let hover = $state<{ x: number; z: number } | null>(null);
 	let draggingWall = false;
+	let emptyClickStart: { px: number; py: number } | null = null;
 	let lastWallKey = '';
 	// 줌/팬 (세로 화면에서 맵이 작아지는 문제 완화)
 	let zoom = $state(1);
@@ -88,6 +89,49 @@
 	const selectedWall = $derived(
 		selected?.type === 'wall' ? (defense.walls.find((w) => w.id === selected!.id) ?? null) : null
 	);
+
+	// ── 선택 구조물 위치 액션 아이콘 바 ──────────────────────────────────────
+	// 패널까지 시선을 옮기지 않게 구조물 바로 위에 강화/진화/이동/회수 아이콘을 띄운다.
+	const ACTION_BTN_W = 54;
+	const ACTION_BAR_H = 62;
+	const actionCount = $derived(
+		selected?.type === 'core'
+			? 1
+			: selectedTurret?.canEvolve
+				? 4
+				: selectedTurret || selectedWall
+					? 3
+					: 0
+	);
+	const actionBar = $derived.by(() => {
+		if (moving || actionCount === 0 || mapRect.w < 10 || mapRect.h < 10) return null;
+		let wx = 0;
+		let wz = 0;
+		let radiusWorld: number = DEFENSE.coreRadius;
+		if (selectedTurret) {
+			wx = selectedTurret.x;
+			wz = selectedTurret.z;
+			radiusWorld = 2.4;
+		} else if (selectedWall) {
+			wx = (selectedWall.ax + selectedWall.bx) / 2;
+			wz = (selectedWall.az + selectedWall.bz) / 2;
+			radiusWorld = 1.6;
+		} else if (selected?.type !== 'core') return null;
+		const { scale } = transform();
+		const a = toScreen(wx, wz);
+		if (a.sx < -16 || a.sx > mapRect.w + 16 || a.sy < -16 || a.sy > mapRect.h + 16) return null;
+		const barW = actionCount * ACTION_BTN_W + (actionCount - 1) * 6 + 12 + (actionCount > 1 ? 6 : 0);
+		const offset = Math.max(30, Math.min(72, radiusWorld * scale + 16));
+		// 위쪽 공간이 부족하면 구조물 아래로 뒤집는다
+		const below = a.sy - offset - ACTION_BAR_H < 6;
+		const left = Math.max(6, Math.min(mapRect.w - barW - 6, a.sx - barW / 2));
+		const top = below
+			? Math.min(mapRect.h - ACTION_BAR_H - 6, a.sy + offset)
+			: a.sy - offset - ACTION_BAR_H;
+		return { left, top, below, stemX: Math.max(14, Math.min(barW - 14, a.sx - left)) };
+	});
+
+	const selStructure = $derived(selectedTurret ?? selectedWall);
 
 	const movingTurret = $derived(
 		moving?.type === 'turret' ? (defense.turrets.find((t) => t.id === moving!.id) ?? null) : null
@@ -195,6 +239,9 @@
 
 	function ghostInfo(): GhostInfo | null {
 		if (!hover) return null;
+		// 맵 바깥(배치 가능 반경 밖)에서는 항목 미리보기를 표시하지 않는다.
+		// 맵 안으로 다시 들어오면 자동으로 다시 나타난다.
+		if (Math.hypot(hover.x, hover.z) > DEFENSE.maxBuildRadius) return null;
 		if (moving) {
 			const kind: DefenseBuildKind = moving.type === 'wall' ? 'wall' : (movingTurret?.kind ?? 'ground');
 			if (moving.type === 'turret' && !movingTurret) return null;
@@ -395,12 +442,26 @@
 		};
 		EventBus.on('defense-feedback', onFeedback);
 		const onKey = (e: KeyboardEvent) => {
-			if (e.code === 'Escape' && moving) cancelMove();
+			if (e.code === 'Escape') {
+				// 설치 모드 Esc 우선순위: 이동 취소 → 구조물 선택 해제(액션 아이콘 닫기)
+				// → 건설 도구 취소(연속 설치 종료, 고스트/범위 링 제거).
+				// 취소할 게 없을 때만 이벤트를 흘려보내 일시정지 메뉴가 열린다.
+				if (moving) { cancelMove(); }
+				else if (selected) { selected = null; }
+				else if (tool !== 'select') {
+					tool = 'select';
+					draggingWall = false;
+					dragWallCount = 0;
+					dragWallCost = 0;
+				} else return;
+				e.preventDefault();
+				e.stopPropagation();
+			}
 			else if (e.code === 'Digit1') { cancelMove(); tool = 'select'; }
-			else if (e.code === 'Digit2') { cancelMove(); tool = 'ground'; }
-			else if (e.code === 'Digit3') { cancelMove(); tool = 'antiair'; }
-			else if (e.code === 'Digit4') { cancelMove(); tool = 'hybrid'; }
-			else if (e.code === 'Digit5') { cancelMove(); tool = 'wall'; }
+			else if (e.code === 'Digit2') { cancelMove(); selected = null; tool = 'ground'; }
+			else if (e.code === 'Digit3') { cancelMove(); selected = null; tool = 'antiair'; }
+			else if (e.code === 'Digit4') { cancelMove(); selected = null; tool = 'hybrid'; }
+			else if (e.code === 'Digit5') { cancelMove(); selected = null; tool = 'wall'; }
 			else if (e.code === 'KeyR') rotate();
 			else if (
 				e.code === 'Enter' &&
@@ -409,12 +470,12 @@
 			)
 				startRound();
 		};
-		window.addEventListener('keydown', onKey);
+		window.addEventListener('keydown', onKey, true);
 		return () => {
 			ro.disconnect();
 			clearTimeout(feedbackTimer);
 			EventBus.off('defense-feedback', onFeedback);
-			window.removeEventListener('keydown', onKey);
+			window.removeEventListener('keydown', onKey, true);
 		};
 	});
 
@@ -529,6 +590,17 @@
 		if (!canvas) return;
 		canvas.setPointerCapture(e.pointerId);
 		const w = toWorld(e);
+		// 맵 바깥 클릭: 건설 도구 해제, 이동 중이면 이동 취소+선택 해제
+		if (Math.hypot(w.x, w.z) > DEFENSE.maxBuildRadius && !hitTest(w.x, w.z)) {
+			if (moving) {
+				cancelMove();
+				selected = null;
+			} else if (tool !== 'select') {
+				tool = 'select';
+				hover = null;
+			}
+			return;
+		}
 		// 이동 모드(버튼 방식): 목적지 탭으로 확정. 실패하면 이유를 알리고 유지
 		if (moving && !dragMove?.active) {
 			hover = w;
@@ -670,7 +742,37 @@
 	}
 </script>
 
-<div class="defense-map" bind:this={wrap}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+	class="defense-map"
+	bind:this={wrap}
+	onpointermove={(e) => {
+		// 포인터가 맵 뷰포트 밖(패널·상단 바 위)으로 나가면 고스트를 숨긴다
+		if (e.target !== canvas && !draggingWall && !dragMove?.active) hover = null;
+	}}
+	onpointerdown={(e) => {
+		emptyClickStart =
+			e.target === canvas || (e.target as HTMLElement).closest('button, a, input')
+				? null
+				: { px: e.clientX, py: e.clientY };
+	}}
+	onpointerup={(e) => {
+		// 버튼이 아닌 빈 영역을 클릭하면 선택 항목 해제 (스크롤 드래그는 제외)
+		if (
+			emptyClickStart &&
+			Math.hypot(e.clientX - emptyClickStart.px, e.clientY - emptyClickStart.py) < 7
+		) {
+			if (moving) {
+				cancelMove();
+				selected = null;
+			} else if (tool !== 'select') {
+				tool = 'select';
+				hover = null;
+			}
+		}
+		emptyClickStart = null;
+	}}
+>
 	<!-- 상단 바: 라운드 정보 + 자원 칩 + 경로 범례 (한 구역) -->
 	<div class="defense-map-top g-panel">
 		<div class="defense-map-top-row">
@@ -731,6 +833,108 @@
 			onpointercancel={onPointerCancel}
 			onpointerleave={() => (hover = null)}
 		></canvas>
+		{#if actionBar && !moving}
+			<!-- 선택한 구조물 바로 위 액션 아이콘: 강화/진화/이동/회수 (코어는 수리) -->
+			<div
+				class={['defense-action-bar', { below: actionBar.below }]}
+				style="left:{actionBar.left}px;top:{actionBar.top}px;--stem-x:{actionBar.stemX}px"
+				role="group"
+				aria-label={tr($locale, 'defense.sectionSelect')}
+				onpointerdown={(e) => e.stopPropagation()}
+			>
+				{#if selected?.type === 'core'}
+					<button
+						type="button"
+						class="action-btn repair"
+						disabled={defense.coins < DEFENSE.coreRepairCost ||
+							defense.coreHp >= defense.coreMaxHp}
+						title={defense.coreHp >= defense.coreMaxHp
+							? tr($locale, 'defense.fbCoreFull')
+							: defense.coins < DEFENSE.coreRepairCost
+								? tr($locale, 'defense.fbInsufficient')
+								: tr($locale, 'defense.repair')}
+						onclick={() => EventBus.emit('defense-repair')}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 8v8M8 12h8" /></svg>
+						<span class="action-label">{tr($locale, 'defense.repairShort')}</span>
+						<span class={['action-cost', { poor: defense.coins < DEFENSE.coreRepairCost }]}>
+							{#if defense.coreHp >= defense.coreMaxHp}{tr($locale, 'defense.maxLevel')}{:else}<i class="g-coin-ic"></i>{DEFENSE.coreRepairCost}{/if}
+						</span>
+					</button>
+				{:else if selStructure}
+										{#if selectedTurret?.canEvolve}
+						<button
+							type="button"
+							class="action-btn evolve"
+							disabled={defense.coins < DEFENSE.evolution.cost}
+							title={defense.coins < DEFENSE.evolution.cost
+								? tr($locale, 'defense.fbInsufficient')
+								: tr($locale, 'defense.evolveGround')}
+							onclick={() =>
+								EventBus.emit('defense-evolve', { id: selectedTurret!.id, mode: 'ground' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l7 11H5z" /><path d="M4 20h16" /></svg>
+							<span class="action-label">{tr($locale, 'defense.evolveGroundShort')}</span>
+							<span class={['action-cost', { poor: defense.coins < DEFENSE.evolution.cost }]}><i class="g-coin-ic"></i>{DEFENSE.evolution.cost}</span>
+						</button>
+						<button
+							type="button"
+							class="action-btn evolve air"
+							disabled={defense.coins < DEFENSE.evolution.cost}
+							title={defense.coins < DEFENSE.evolution.cost
+								? tr($locale, 'defense.fbInsufficient')
+								: tr($locale, 'defense.evolveAir')}
+							onclick={() =>
+								EventBus.emit('defense-evolve', { id: selectedTurret!.id, mode: 'air' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16c5-7 11-10 18-10-1.5 6-6 10-12 11l-6-1z" /><path d="M3 21h10" /></svg>
+							<span class="action-label">{tr($locale, 'defense.evolveAirShort')}</span>
+							<span class={['action-cost', { poor: defense.coins < DEFENSE.evolution.cost }]}><i class="g-coin-ic"></i>{DEFENSE.evolution.cost}</span>
+						</button>
+					{:else if selStructure.nextUpgradeCost !== null}
+						<button
+							type="button"
+							class="action-btn upgrade"
+							disabled={defense.coins < selStructure.nextUpgradeCost}
+							title={defense.coins < selStructure.nextUpgradeCost
+								? tr($locale, 'defense.fbInsufficient')
+								: tr($locale, 'defense.upgrade')}
+							onclick={() => EventBus.emit('defense-upgrade', { id: selStructure.id })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /><path d="M6 20l6-6 6 6" /></svg>
+							<span class="action-label">{tr($locale, 'defense.upgrade')}</span>
+							<span class={['action-cost', { poor: defense.coins < selStructure.nextUpgradeCost }]}><i class="g-coin-ic"></i>{selStructure.nextUpgradeCost}</span>
+						</button>
+					{:else}
+						<button type="button" class="action-btn upgrade" disabled title={tr($locale, 'defense.fbMaxLevel')}>
+							<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /><path d="M6 20l6-6 6 6" /></svg>
+							<span class="action-label">{tr($locale, 'defense.upgrade')}</span>
+							<span class="action-cost max">{tr($locale, 'defense.maxLevel')}</span>
+						</button>
+					{/if}
+					<button
+						type="button"
+						class="action-btn move"
+						title={tr($locale, 'defense.move')}
+						onclick={() => beginMove(selectedTurret ? 'turret' : 'wall', selStructure.id)}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3L9 6m3-3 3 3M12 21l-3-3m3 3 3-3M3 12l3-3M3 12l3 3M21 12l-3-3m3 3-3 3" /></svg>
+						<span class="action-label">{tr($locale, 'defense.move')}</span>
+						<span class="action-cost free">{tr($locale, 'defense.moveFreeShort')}</span>
+					</button>
+					<button
+						type="button"
+						class="action-btn reclaim"
+						title={tr($locale, 'defense.reclaim')}
+						onclick={() => EventBus.emit('defense-reclaim', { id: selStructure.id })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h9a7 7 0 0 1 0 14h-3" /></svg>
+						<span class="action-label">{tr($locale, 'defense.reclaim')}</span>
+						<span class="action-cost refund"><i class="g-coin-ic"></i>+{selStructure.refund}</span>
+					</button>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	<!-- 커맨드 패널: 상태/선택 정보 + 기물 그리드 3열 + 액션 -->
@@ -756,7 +960,10 @@
 	<!-- 선택 정보 그룹 -->
 	{#if !moving && (selectedTurret || selectedWall || selected?.type === 'core')}
 		<div class="defense-section defense-section--select">
-			<div class="defense-section-title">{tr($locale, 'defense.sectionSelect')}</div>
+			<div class="defense-section-title">
+				{tr($locale, 'defense.sectionSelect')}
+				<span class="esc-hint">ESC {tr($locale, 'defense.escCancel')}</span>
+			</div>
 		<div class="defense-select-panel">
 			<div class="select-head">
 				{#if selected?.type === 'core'}
@@ -797,99 +1004,7 @@
 					onclick={() => (selected = null)}><svg class="ui-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button
 				>
 			</div>
-			<div class="select-actions">
-				{#if selected?.type === 'core'}
-					<button
-						type="button"
-						class="g-btn g-btn--primary select-main"
-						disabled={defense.coins < DEFENSE.coreRepairCost ||
-							defense.coreHp >= defense.coreMaxHp}
-						onclick={() => EventBus.emit('defense-repair')}
-					>
-						{tr($locale, 'defense.repair')}
-						<span class="g-cost"><i class="g-coin-ic"></i>{DEFENSE.coreRepairCost}</span>
-					</button>
-				{:else if selectedTurret}
-					{#if selectedTurret.nextUpgradeCost !== null}
-						<button
-							type="button"
-							class="g-btn g-btn--primary select-main"
-							disabled={defense.coins < selectedTurret.nextUpgradeCost}
-							onclick={() => EventBus.emit('defense-upgrade', { id: selectedTurret!.id })}
-						>
-							{tr($locale, 'defense.upgrade')}
-							<span class="g-cost">
-								<i class="g-coin-ic"></i>{selectedTurret.nextUpgradeCost}
-							</span>
-						</button>
-					{:else if selectedTurret.canEvolve}
-						<button
-							type="button"
-							class="g-btn g-btn--primary select-main"
-							disabled={defense.coins < DEFENSE.evolution.cost}
-							onclick={() =>
-								EventBus.emit('defense-evolve', { id: selectedTurret!.id, mode: 'ground' })}
-						>
-							{tr($locale, 'defense.evolveGround')}
-							<span class="g-cost"><i class="g-coin-ic"></i>{DEFENSE.evolution.cost}</span>
-						</button>
-						<button
-							type="button"
-							class="g-btn g-btn--primary select-main"
-							disabled={defense.coins < DEFENSE.evolution.cost}
-							onclick={() =>
-								EventBus.emit('defense-evolve', { id: selectedTurret!.id, mode: 'air' })}
-						>
-							{tr($locale, 'defense.evolveAir')}
-							<span class="g-cost"><i class="g-coin-ic"></i>{DEFENSE.evolution.cost}</span>
-						</button>
-					{/if}
-					<button
-						type="button"
-						class="g-btn g-btn--secondary"
-						onclick={() => beginMove('turret', selectedTurret!.id)}
-					>
-						{tr($locale, 'defense.move')}
-					</button>
-					<button
-						type="button"
-						class="g-btn g-btn--danger"
-						onclick={() => EventBus.emit('defense-reclaim', { id: selectedTurret!.id })}
-					>
-						{tr($locale, 'defense.reclaim')}
-						<span class="g-cost"><i class="g-coin-ic"></i>+{selectedTurret.refund}</span>
-					</button>
-				{:else if selectedWall}
-					{#if selectedWall.nextUpgradeCost !== null}
-						<button
-							type="button"
-							class="g-btn g-btn--primary select-main"
-							disabled={defense.coins < selectedWall.nextUpgradeCost}
-							onclick={() => EventBus.emit('defense-upgrade', { id: selectedWall!.id })}
-						>
-							{tr($locale, 'defense.upgrade')}
-							<span class="g-cost">
-								<i class="g-coin-ic"></i>{selectedWall.nextUpgradeCost}
-							</span>
-						</button>
-					{/if}
-					<button
-						type="button"
-						class="g-btn g-btn--secondary"
-						onclick={() => beginMove('wall', selectedWall!.id)}
-					>
-						{tr($locale, 'defense.move')}
-					</button>
-					<button
-						type="button"
-						class="g-btn g-btn--danger"
-						onclick={() => EventBus.emit('defense-reclaim', { id: selectedWall!.id })}
-					>
-						{tr($locale, 'defense.reclaim')}
-						<span class="g-cost"><i class="g-coin-ic"></i>+{selectedWall.refund}</span>
-					</button>
-				{/if}
-			</div>
+			<p class="select-action-hint">{tr($locale, 'defense.selectActionHint')}</p>
 		</div>
 		</div>
 	{:else if !moving}
@@ -903,7 +1018,10 @@
 			<div class="defense-panel-col">
 	<!-- 건설 그룹: 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
 	<div class={['defense-section', 'defense-section--build', { 'guide-glow': !hasStructures, 'build-pop': buildPop }]}>
-		<div class="defense-section-title">{tr($locale, 'defense.sectionBuild')}</div>
+		<div class="defense-section-title">
+			{tr($locale, 'defense.sectionBuild')}
+			{#if tool !== 'select'}<span class="esc-hint">ESC {tr($locale, 'defense.escCancel')}</span>{/if}
+		</div>
 		{#if !hasStructures}
 			<p class="defense-guide-hint">{tr($locale, 'defense.guideBuild')}</p>
 		{/if}
@@ -913,7 +1031,7 @@
 				type="button"
 				class={['palette-btn', item.cls, { active: tool === item.tool, unaffordable: paletteUnaffordable(item.tool) }]}
 				disabled={paletteDisabled(item.tool)}
-				onclick={() => { cancelMove(); tool = item.tool; }}
+				onclick={() => { cancelMove(); selected = null; tool = item.tool; }}
 			>
 				{#if item.tool === 'select'}
 					<span class="palette-cursor" aria-hidden="true"></span>
@@ -1283,21 +1401,6 @@
 		font-size: 0.85rem;
 		flex: 0 0 auto;
 	}
-	.select-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
-	}
-	.select-actions .g-btn {
-		flex: 1 1 auto;
-	}
-	.select-actions .select-main {
-		flex: 1 1 100%;
-		min-height: 50px;
-		font-size: 0.98rem;
-		border-radius: 12px;
-		padding: 10px 18px;
-	}
 
 	.defense-panel-main {
 		display: flex;
@@ -1544,9 +1647,6 @@
 		.palette-icon {
 			width: 25px;
 			height: 25px;
-		}
-		.select-actions .select-main {
-			min-height: 44px;
 		}
 	}
 
@@ -1815,7 +1915,6 @@
 		box-shadow: 0 0 6px rgba(140, 230, 255, 0.7);
 	}
 	.orient-bar.vertical i { width: 4px; height: 16px; }
-	.select-actions .g-btn--danger { margin-left: auto; }
 	.defense-select-panel {
 		background:
 			linear-gradient(135deg, rgba(255, 211, 77, 0.3) 0 10px, transparent 10px),
@@ -1899,5 +1998,189 @@
 			position: static;
 			box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 4px 14px rgba(0, 0, 0, 0.3);
 		}
+	}
+
+	/* ── 선택 구조물 위치 액션 아이콘 바 ── */
+	.defense-action-bar {
+		position: absolute;
+		z-index: 6;
+		display: flex;
+		gap: 6px;
+		padding: 6px;
+		border-radius: 16px;
+		background:
+			linear-gradient(135deg, rgba(255, 211, 77, 0.35) 0 10px, transparent 10px),
+			linear-gradient(180deg, rgba(18, 38, 63, 0.96), rgba(6, 14, 26, 0.96));
+		border: 1.5px solid rgba(255, 211, 77, 0.65);
+		box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6), 0 0 16px rgba(255, 211, 77, 0.25),
+			inset 0 1px 0 rgba(255, 255, 255, 0.16);
+		animation: g-pop 0.16s ease-out;
+		pointer-events: auto;
+	}
+	/* 구조물을 가리키는 스템 (클램프돼도 구조물 x 위치를 따라간다) */
+	.defense-action-bar::after {
+		content: '';
+		position: absolute;
+		left: var(--stem-x, 50%);
+		bottom: -8px;
+		width: 14px;
+		height: 14px;
+		transform: translateX(-50%) rotate(45deg);
+		background: rgba(8, 18, 32, 0.96);
+		border-right: 1.5px solid rgba(255, 211, 77, 0.65);
+		border-bottom: 1.5px solid rgba(255, 211, 77, 0.65);
+		border-bottom-right-radius: 4px;
+	}
+	.defense-action-bar.below::after {
+		bottom: auto;
+		top: -8px;
+		border: none;
+		border-left: 1.5px solid rgba(255, 211, 77, 0.65);
+		border-top: 1.5px solid rgba(255, 211, 77, 0.65);
+		border-radius: 4px 0 0 0;
+	}
+	.action-btn {
+		--act: var(--g-cyan);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 1px;
+		width: 54px;
+		height: 50px;
+		min-width: 54px;
+		padding: 3px 2px;
+		border-radius: 12px;
+		border: 1.5px solid color-mix(in srgb, var(--act) 65%, transparent);
+		background:
+			radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--act) 26%, transparent), transparent 62%),
+			linear-gradient(180deg, rgba(28, 54, 88, 0.95), rgba(9, 20, 38, 0.96));
+		color: var(--g-ink);
+		font-family: var(--g-font);
+		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
+		box-shadow: 0 3px 0 rgba(3, 10, 20, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+		transition: transform 0.08s ease, filter 0.12s ease;
+	}
+	.action-btn.upgrade, .action-btn.repair { --act: #3fe07c; }
+	.action-btn.evolve { --act: #ff8830; }
+	.action-btn.evolve.air { --act: #33ccff; }
+	.action-btn.move { --act: #9fc4e4; }
+	.action-btn.reclaim { --act: #ff5544; margin-left: 6px; }
+	.action-btn svg {
+		width: 19px;
+		height: 19px;
+		fill: none;
+		stroke: var(--act);
+		stroke-width: 2.4;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+		filter: drop-shadow(0 0 5px color-mix(in srgb, var(--act) 70%, transparent));
+	}
+	.action-btn:active:not(:disabled) {
+		transform: translateY(2px) scale(0.96);
+		box-shadow: 0 1px 0 rgba(3, 10, 20, 0.85);
+	}
+	.action-btn:disabled { opacity: 0.62; cursor: default; }
+	.action-btn:disabled svg { filter: grayscale(0.8); }
+	.action-label {
+		font-size: 0.62rem;
+		font-weight: 900;
+		line-height: 1.1;
+		white-space: nowrap;
+	}
+	.action-cost {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		font-size: 0.64rem;
+		font-weight: 900;
+		font-variant-numeric: tabular-nums;
+		color: var(--g-gold);
+		line-height: 1.1;
+		white-space: nowrap;
+	}
+	.action-cost .g-coin-ic { width: 10px; height: 10px; }
+	.action-cost.poor { color: var(--g-red); }
+	.action-cost.max { color: var(--g-ink-dim); letter-spacing: 0.08em; }
+	.action-cost.free { color: #8dffb0; }
+	.action-cost.refund { color: #ffb3a8; }
+	.select-action-hint {
+		margin: 0;
+		font-size: 0.72rem;
+		font-weight: 700;
+		color: rgba(255, 233, 168, 0.85);
+	}
+	.esc-hint {
+		margin-left: auto;
+		font-size: 0.62rem;
+		font-weight: 900;
+		letter-spacing: 0.06em;
+		color: #ffe9a8;
+		border: 1px solid rgba(255, 211, 77, 0.6);
+		border-radius: 6px;
+		padding: 1px 6px;
+		white-space: nowrap;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.defense-action-bar { animation: none; }
+	}
+
+	/* ── 패널 고정 크기: 선택 상태와 무관하게 너비/높이·맵 뷰포트가 흔들리지 않는다 ── */
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-map {
+			grid-template-columns: minmax(0, 1fr) calc(244px + env(safe-area-inset-right, 0px));
+		}
+		.defense-command-panel {
+			width: calc(244px + env(safe-area-inset-right, 0px));
+			min-width: calc(244px + env(safe-area-inset-right, 0px));
+			max-width: calc(244px + env(safe-area-inset-right, 0px));
+			box-sizing: border-box;
+		}
+	}
+	@media (orientation: landscape) and (min-width: 640px) and (max-width: 860px) {
+		.defense-map {
+			grid-template-columns: minmax(0, 1fr) calc(220px + env(safe-area-inset-right, 0px));
+		}
+		.defense-command-panel {
+			width: calc(220px + env(safe-area-inset-right, 0px));
+			min-width: calc(220px + env(safe-area-inset-right, 0px));
+			max-width: calc(220px + env(safe-area-inset-right, 0px));
+		}
+		.defense-palette {
+			grid-template-columns: repeat(3, 52px);
+		}
+	}
+	.defense-command-panel .defense-section,
+	.defense-panel-col,
+	.defense-select-panel {
+		min-width: 0;
+		max-width: 100%;
+		box-sizing: border-box;
+	}
+	.select-head strong {
+		overflow-wrap: anywhere;
+	}
+	/* 세로: 하단 패널 높이 고정 + 내부 스크롤, 진행 섹션은 하단 고정 */
+	@media (orientation: portrait), (max-width: 639px) {
+		.defense-command-panel {
+			height: min(47dvh, 352px);
+			box-sizing: border-box;
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+		}
+		.defense-section--progress {
+			position: sticky;
+			bottom: 0;
+			z-index: 2;
+			background:
+				linear-gradient(135deg, rgba(63, 224, 124, 0.3) 0 10px, transparent 10px),
+				linear-gradient(180deg, #12263f, #0a1828);
+			box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.55);
+		}
+		/* 고정 높이 패널의 빈 공간은 열 간격으로 흡수해 진행 버튼이 바닥에 붙는다 */
+		.defense-panel-main { flex: 1 1 auto; min-height: 0; }
+		.defense-panel-col { justify-content: space-between; }
 	}
 </style>

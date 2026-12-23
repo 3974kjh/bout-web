@@ -409,6 +409,12 @@
 		"sectionView": "View",
 		"sectionProgress": "Progress",
 		"selectNone": "Select a structure on the map to see its info and actions",
-		"guideBuild": "Pick a tower or wall and place it on the map first"
+		"guideBuild": "Pick a tower or wall and place it on the map first",
+		"selectActionHint": "Use the icons on the map to upgrade, move or reclaim",
+		"escCancel": "Cancel",
+		"moveFreeShort": "Free",
+		"evolveAirShort": "Air Evo",
+		"evolveGroundShort": "Gnd Evo",
+		"repairShort": "Repair"
 	}
 }
