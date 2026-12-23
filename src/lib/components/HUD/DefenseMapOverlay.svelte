@@ -53,14 +53,17 @@
 
 	let canvas: HTMLCanvasElement | undefined = $state(undefined);
 	let wrap: HTMLDivElement | undefined = $state(undefined);
+	let mapViewport: HTMLDivElement | undefined = $state(undefined);
 	let viewW = $state(0);
 	let viewH = $state(0);
+	// RTS 프레임의 맵 뷰포트 영역 (wrap 기준 좌표). 상단 바·커맨드 패널과
+	// 완전히 분리된 영역이라 맵이 패널 아래로 잘리거나 가려지지 않는다.
+	let mapRect = $state({ x: 0, y: 0, w: 0, h: 0 });
+	// 패널 상태 영역에 표시하는 피드백 (토스트를 맵 위에 띄우지 않는다)
+	let feedback = $state('');
+	let feedbackTimer = 0;
 
 	const WORLD_HALF = 90;
-	// 좁은 화면에서는 팔레트를 줄여 맵을 최대한 크게
-	const paletteW = () => (viewW > 0 && viewW <= 640 ? 76 : 92);
-	const TOP_H = 96;
-	const BOTTOM_H = 92;
 
 	const selectedTurret = $derived(
 		selected?.type === 'turret' ? (defense.turrets.find((t) => t.id === selected!.id) ?? null) : null
@@ -114,29 +117,39 @@
 	}
 
 	// ── 좌표 변환 ──────────────────────────────────────────────────────────────
+	// 맵 뷰포트 영역(mapRect) 안에 전체 맵이 온전히 들어가게 프레이밍한다.
+	// cx/cy는 wrap(=전체 화면) 기준 좌표라 탑다운 카메라 동기화에 그대로 쓴다.
 	function transform() {
-		const availW = Math.max(120, viewW - paletteW());
-		const availH = Math.max(120, viewH - TOP_H - BOTTOM_H);
+		const availW = Math.max(80, mapRect.w);
+		const availH = Math.max(80, mapRect.h);
 		const scale = (Math.min(availW, availH) / (WORLD_HALF * 2)) * zoom;
 		return {
 			scale,
-			cx: availW / 2 + panX,
-			cy: TOP_H + availH / 2 + panY
+			cx: mapRect.x + availW / 2 + panX,
+			cy: mapRect.y + availH / 2 + panY
 		};
+	}
+	function clampPan(): void {
+		// 맵 중심이 뷰포트 영역을 벗어나 패널 아래로 숨지 않게 제한
+		panX = Math.max(-mapRect.w / 2, Math.min(mapRect.w / 2, panX));
+		panY = Math.max(-mapRect.h / 2, Math.min(mapRect.h / 2, panY));
 	}
 	function setZoom(next: number): void {
 		zoom = Math.max(1, Math.min(2.6, next));
 		if (zoom === 1) {
 			panX = 0;
 			panY = 0;
+		} else {
+			clampPan();
 		}
 	}
+	/** 캔버스(맵 뷰포트) 기준 화면 좌표 */
 	function toScreen(x: number, z: number): { sx: number; sy: number } {
 		const t = transform();
-		return { sx: t.cx + x * t.scale, sy: t.cy + z * t.scale };
+		return { sx: t.cx - mapRect.x + x * t.scale, sy: t.cy - mapRect.y + z * t.scale };
 	}
 	function toWorld(e: PointerEvent): { x: number; z: number } {
-		const rect = canvas!.getBoundingClientRect();
+		const rect = wrap!.getBoundingClientRect();
 		const t = transform();
 		return {
 			x: (e.clientX - rect.left - t.cx) / t.scale,
@@ -226,16 +239,19 @@
 	}
 
 	function draw(): void {
-		if (!canvas || viewW < 10 || viewH < 10) return;
+		if (!canvas || mapRect.w < 10 || mapRect.h < 10) return;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
 		const dpr = Math.min(window.devicePixelRatio || 1, 2);
-		if (canvas.width !== Math.round(viewW * dpr) || canvas.height !== Math.round(viewH * dpr)) {
-			canvas.width = Math.round(viewW * dpr);
-			canvas.height = Math.round(viewH * dpr);
+		if (
+			canvas.width !== Math.round(mapRect.w * dpr) ||
+			canvas.height !== Math.round(mapRect.h * dpr)
+		) {
+			canvas.width = Math.round(mapRect.w * dpr);
+			canvas.height = Math.round(mapRect.h * dpr);
 		}
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.clearRect(0, 0, viewW, viewH);
+		ctx.clearRect(0, 0, mapRect.w, mapRect.h);
 		const g = ghostInfo();
 		if (!g) return;
 		const { scale } = transform();
@@ -257,8 +273,8 @@
 		ctx.font = '800 12px sans-serif';
 		ctx.textAlign = 'center';
 		const tw = ctx.measureText(label).width + 16;
-		const lx = Math.max(tw / 2 + 4, Math.min(viewW - paletteW() - tw / 2 - 4, s.sx));
-		const ly = Math.max(TOP_H + 16, s.sy - Math.max(34, 4 * scale));
+		const lx = Math.max(tw / 2 + 4, Math.min(mapRect.w - tw / 2 - 4, s.sx));
+		const ly = Math.max(16, s.sy - Math.max(34, 4 * scale));
 		ctx.fillStyle = 'rgba(4, 12, 22, 0.88)';
 		ctx.beginPath();
 		ctx.roundRect(lx - tw / 2, ly - 12, tw, 22, 7);
@@ -277,8 +293,7 @@
 		void moveOrientation;
 		void moving;
 		void hover;
-		void viewW;
-		void viewH;
+		void mapRect;
 		void zoom;
 		void panX;
 		void panY;
@@ -287,7 +302,7 @@
 
 	// 탑다운 카메라 동기화 (줌/팬/크기)
 	$effect(() => {
-		if (viewW < 10 || viewH < 10) return;
+		if (viewW < 10 || viewH < 10 || mapRect.w < 10 || mapRect.h < 10) return;
 		const t = transform();
 		EventBus.emit('defense-map-view', {
 			scale: t.scale,
@@ -330,13 +345,35 @@
 	});
 
 	onMount(() => {
-		const ro = new ResizeObserver(() => {
-			if (wrap) {
-				viewW = wrap.clientWidth;
-				viewH = wrap.clientHeight;
+		const measure = () => {
+			if (!wrap) return;
+			viewW = wrap.clientWidth;
+			viewH = wrap.clientHeight;
+			if (mapViewport) {
+				const wr = wrap.getBoundingClientRect();
+				const mr = mapViewport.getBoundingClientRect();
+				mapRect = { x: mr.left - wr.left, y: mr.top - wr.top, w: mr.width, h: mr.height };
 			}
-		});
+		};
+		const ro = new ResizeObserver(measure);
 		if (wrap) ro.observe(wrap);
+		if (mapViewport) ro.observe(mapViewport);
+		measure();
+		// 피드백은 맵 위 토스트가 아니라 커맨드 패널 상태 영역에 표시
+		const onFeedback = (...args: unknown[]) => {
+			const kind = (args[0] as { kind: string }).kind;
+			feedback = tr(
+				$locale,
+				'defense.fb' +
+					kind
+						.split('-')
+						.map((w) => w[0].toUpperCase() + w.slice(1))
+						.join('')
+			);
+			clearTimeout(feedbackTimer);
+			feedbackTimer = window.setTimeout(() => (feedback = ''), 2600);
+		};
+		EventBus.on('defense-feedback', onFeedback);
 		const onKey = (e: KeyboardEvent) => {
 			if (e.code === 'Escape' && moving) cancelMove();
 			else if (e.code === 'Digit1') { cancelMove(); tool = 'select'; }
@@ -355,6 +392,8 @@
 		window.addEventListener('keydown', onKey);
 		return () => {
 			ro.disconnect();
+			clearTimeout(feedbackTimer);
+			EventBus.off('defense-feedback', onFeedback);
 			window.removeEventListener('keydown', onKey);
 		};
 	});
@@ -525,6 +564,7 @@
 			if (panStart.moved && zoom > 1) {
 				panX = panStart.panX + dx;
 				panY = panStart.panY + dy;
+				clampPan();
 			}
 			return;
 		}
@@ -611,17 +651,6 @@
 </script>
 
 <div class="defense-map" bind:this={wrap}>
-	<canvas
-		bind:this={canvas}
-		class="defense-map-canvas"
-		style="width:{viewW}px;height:{viewH}px"
-		onpointerdown={onPointerDown}
-		onpointermove={onPointerMove}
-		onpointerup={onPointerUp}
-		onpointercancel={onPointerCancel}
-		onpointerleave={() => (hover = null)}
-	></canvas>
-
 	<!-- 상단 바: 라운드 정보 + 자원 칩 + 경로 범례 (한 구역) -->
 	<div class="defense-map-top g-panel">
 		<div class="defense-map-top-row">
@@ -669,94 +698,43 @@
 			<div class="defense-map-hint">{tr($locale, 'defense.hintMap')}</div>
 		</div>
 	</div>
-
-	<!-- 오른쪽 가운데 세로 팔레트 (영역 내 스크롤) -->
-	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.mapInstall')}>
-		{#each palette as item (item.tool)}
-			<button
-				type="button"
-				class={['palette-btn', item.cls, { active: tool === item.tool, unaffordable: paletteUnaffordable(item.tool) }]}
-				disabled={paletteDisabled(item.tool)}
-				onclick={() => { cancelMove(); tool = item.tool; }}
-			>
-				{#if item.tool === 'select'}
-					<span class="palette-cursor" aria-hidden="true"></span>
-				{:else if item.tool === 'wall' && wallSpriteUrl(1)}
-					<img class="palette-icon" src={wallSpriteUrl(1)} alt="" draggable="false" />
-				{:else if (item.tool === 'ground' || item.tool === 'antiair' || item.tool === 'hybrid') && turretSpriteUrl(item.tool, 1, null)}
-					<img
-						class="palette-icon"
-						src={turretSpriteUrl(item.tool, 1, null)}
-						alt=""
-						draggable="false"
-					/>
-				{/if}
-				<span class="palette-label">{tr($locale, item.label)}</span>
-				{#if palettePrice(item.tool)}
-					<span class="palette-price">
-						<i class="g-coin-ic"></i>{defenseBuildCost(item.tool as DefenseBuildKind)}
-					</span>
-				{/if}
-				{#if paletteCount(item.tool)}
-					<span class="palette-count">{paletteCount(item.tool)}</span>
-				{/if}
-			</button>
-		{/each}
-		<button type="button" class="palette-btn rotate" onclick={rotate}>
-			<span class="palette-glyph" aria-hidden="true">⟳</span>
-			<span class="palette-label">{tr($locale, 'defense.rotateWall')}</span>
-			<span class="palette-price rotate-glyph">
-				{(moving?.type === 'wall' ? moveOrientation : orientation) === 'horizontal'
-					? '━'
-					: '┃'}
-			</span>
-		</button>
-		<button
-			type="button"
-			class="palette-btn undo"
-			disabled={lastBuiltId === null}
-			onclick={() => {
-				if (lastBuiltId !== null) {
-					EventBus.emit('defense-reclaim', { id: lastBuiltId });
-					lastBuiltId = null;
-				}
-			}}
-		>
-			<span class="palette-glyph" aria-hidden="true">↩</span>
-			<span class="palette-label">{tr($locale, 'defense.undoBuild')}</span>
-		</button>
+	<!-- 맵 뷰포트: 탑다운 씬이 이 영역 안에만 프레이밍된다 -->
+	<div class="defense-map-viewport" bind:this={mapViewport}>
+		<canvas
+			bind:this={canvas}
+			class="defense-map-canvas"
+			style="width:{mapRect.w}px;height:{mapRect.h}px"
+			onpointerdown={onPointerDown}
+			onpointermove={onPointerMove}
+			onpointerup={onPointerUp}
+			onpointercancel={onPointerCancel}
+			onpointerleave={() => (hover = null)}
+		></canvas>
 	</div>
 
-	<!-- 줌 컨트롤 -->
-	<div class="defense-zoom" role="group" aria-label="Zoom">
-		<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
-		<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
-		{#if zoom > 1}
-			<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}>⟲</button>
-		{/if}
-	</div>
-
-	<!-- 벽 드래그 누적 비용 -->
-	{#if dragWallCount > 0}
-		<div class="defense-drag-cost">
-			{tr($locale, 'defense.buildWall')} ×{dragWallCount} · <i class="g-coin-ic"></i>{dragWallCost}
-		</div>
-	{/if}
-
-	<!-- 이동 모드 배너 -->
-	{#if moving}
-		<div class="defense-move-banner g-panel">
-			<span>{tr($locale, 'defense.moveHint')}</span>
-			{#if moving.type === 'wall'}
-				<button type="button" class="g-btn g-btn--secondary" onclick={rotate}>{tr($locale, 'defense.rotateWall')}</button>
+	<!-- 커맨드 패널: 상태/선택 정보 + 기물 그리드 3열 + 액션 -->
+	<div class="defense-command-panel">
+		<div class="defense-panel-status">
+			{#if feedback}
+				<div class="defense-feedback">{feedback}</div>
 			{/if}
-			<button type="button" class="g-btn g-btn--danger" onclick={cancelMove}>{tr($locale, 'defense.moveCancel')}</button>
-		</div>
-	{/if}
-
-	<!-- 선택 패널: 하단 바 위 왼쪽 구역 (팔레트·하단 바와 겹치지 않음) -->
+			{#if dragWallCount > 0}
+				<div class="defense-drag-cost">
+					{tr($locale, 'defense.buildWall')} ×{dragWallCount} · <i class="g-coin-ic"></i>{dragWallCost}
+				</div>
+			{/if}
+			{#if moving}
+				<div class="defense-move-banner">
+					<span>{tr($locale, 'defense.moveHint')}</span>
+					{#if moving.type === 'wall'}
+						<button type="button" class="g-btn g-btn--secondary" onclick={rotate}>{tr($locale, 'defense.rotateWall')}</button>
+					{/if}
+					<button type="button" class="g-btn g-btn--danger" onclick={cancelMove}>{tr($locale, 'defense.moveCancel')}</button>
+				</div>
+			{/if}
+	<!-- 선택 정보 구역 -->
 	{#if !moving && (selectedTurret || selectedWall || selected?.type === 'core')}
-		<div class="defense-select-panel g-panel">
+		<div class="defense-select-panel">
 			<div class="select-head">
 				{#if selected?.type === 'core'}
 					<strong>
@@ -891,9 +869,72 @@
 			</div>
 		</div>
 	{/if}
-
-	<!-- 하단: 맵 진입 / 라운드 시작 -->
-	<div class="defense-map-bottom">
+		</div>
+		<div class="defense-panel-main">
+	<!-- 기물 커맨드 그리드 3열 (넘치면 영역 내 스크롤) -->
+	<div class="defense-palette" role="toolbar" aria-label={tr($locale, 'defense.mapInstall')}>
+		{#each palette as item (item.tool)}
+			<button
+				type="button"
+				class={['palette-btn', item.cls, { active: tool === item.tool, unaffordable: paletteUnaffordable(item.tool) }]}
+				disabled={paletteDisabled(item.tool)}
+				onclick={() => { cancelMove(); tool = item.tool; }}
+			>
+				{#if item.tool === 'select'}
+					<span class="palette-cursor" aria-hidden="true"></span>
+				{:else if item.tool === 'wall' && wallSpriteUrl(1)}
+					<img class="palette-icon" src={wallSpriteUrl(1)} alt="" draggable="false" />
+				{:else if (item.tool === 'ground' || item.tool === 'antiair' || item.tool === 'hybrid') && turretSpriteUrl(item.tool, 1, null)}
+					<img
+						class="palette-icon"
+						src={turretSpriteUrl(item.tool, 1, null)}
+						alt=""
+						draggable="false"
+					/>
+				{/if}
+				<span class="palette-label">{tr($locale, item.label)}</span>
+				{#if palettePrice(item.tool)}
+					<span class="palette-price">
+						<i class="g-coin-ic"></i>{defenseBuildCost(item.tool as DefenseBuildKind)}
+					</span>
+				{/if}
+				{#if paletteCount(item.tool)}
+					<span class="palette-count">{paletteCount(item.tool)}</span>
+				{/if}
+			</button>
+		{/each}
+		<button type="button" class="palette-btn rotate" onclick={rotate}>
+			<span class="palette-glyph" aria-hidden="true">⟳</span>
+			<span class="palette-label">{tr($locale, 'defense.rotateWall')}</span>
+			<span class="palette-price rotate-glyph">
+				{(moving?.type === 'wall' ? moveOrientation : orientation) === 'horizontal'
+					? '━'
+					: '┃'}
+			</span>
+		</button>
+		<button
+			type="button"
+			class="palette-btn undo"
+			disabled={lastBuiltId === null}
+			onclick={() => {
+				if (lastBuiltId !== null) {
+					EventBus.emit('defense-reclaim', { id: lastBuiltId });
+					lastBuiltId = null;
+				}
+			}}
+		>
+			<span class="palette-glyph" aria-hidden="true">↩</span>
+			<span class="palette-label">{tr($locale, 'defense.undoBuild')}</span>
+		</button>
+	</div>
+			<div class="defense-panel-actions">
+				<div class="defense-zoom" role="group" aria-label="Zoom">
+					<button type="button" class="g-icon-btn" aria-label="zoom in" onclick={() => setZoom(zoom + 0.4)}>+</button>
+					<button type="button" class="g-icon-btn" aria-label="zoom out" onclick={() => setZoom(zoom - 0.4)}>−</button>
+					{#if zoom > 1}
+						<button type="button" class="g-icon-btn" aria-label="zoom reset" onclick={() => setZoom(1)}>⟲</button>
+					{/if}
+				</div>
 		<button
 			type="button"
 			class="g-btn g-btn--secondary defense-mode-btn"
@@ -908,55 +949,61 @@
 			<span class="g-play-ic" aria-hidden="true"></span>
 			{tr($locale, 'defense.startRound', { wave: defense.wave })}
 		</button>
+			</div>
+		</div>
 	</div>
 </div>
 
 <style>
 	/*
-	 * 설치 모드 구역 배치 (겹침 금지):
-	 *  상단 바(라운드·자원·범례) / 우측 팔레트 / 좌상단 줌 / 좌하단 선택 패널 /
-	 *  하단 액션 바(맵 진입·라운드 시작). 팔레트 폭 92px(좁은 화면 76px),
-	 *  상단 구역 96px, 하단 구역 92px — JS transform()의 TOP_H/BOTTOM_H와 일치.
+	 * 스타크래프트식 RTS 프레임: 상단 정보 바 / 맵 뷰포트 / 커맨드 패널이
+	 * 고정된 영역으로 완전히 분리된다. 어떤 요소도 다른 영역 위에 떠서
+	 * 가리거나 잘리지 않는다. 세로 화면은 하단 패널, 가로 화면은 우측 패널.
+	 * 맵 뷰포트 영역은 JS가 실측해 탑다운 카메라 프레이밍에 쓴다.
 	 */
 	.defense-map {
 		position: absolute;
 		inset: 0;
 		z-index: 34;
-		/* .hud 가 pointer-events:none 이라 명시하지 않으면 캔버스/팔레트 탭이 통과한다 */
+		/* .hud 가 pointer-events:none 이라 명시하지 않으면 탭이 통과한다 */
 		pointer-events: auto;
 		overflow: hidden;
-		/* 실제 3D 씬 탑다운 렌더가 비쳐 보이게 투명 */
-		background: transparent;
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas:
+			'top'
+			'map'
+			'panel';
+		background: #060d18;
 		touch-action: none;
 		user-select: none;
 		-webkit-user-select: none;
 		font-family: var(--g-font);
 	}
-	.defense-map-canvas {
-		position: absolute;
-		inset: 0;
-		display: block;
-		touch-action: none;
-		cursor: crosshair;
-	}
 
-	/* ── 상단 바 ── */
+	/* ── 상단 정보 바 ── */
 	.defense-map-top {
-		position: absolute;
-		top: calc(env(safe-area-inset-top, 0px) + 8px);
-		left: calc(env(safe-area-inset-left, 0px) + 8px);
-		right: calc(env(safe-area-inset-right, 0px) + 8px);
-		padding: 8px 12px 7px;
+		grid-area: top;
+		padding: calc(env(safe-area-inset-top, 0px) + 8px)
+			calc(env(safe-area-inset-right, 0px) + 12px) 8px
+			calc(env(safe-area-inset-left, 0px) + 12px);
 		display: flex;
 		flex-direction: column;
 		gap: 5px;
-		pointer-events: none;
+		border: none;
+		border-bottom: 2px solid var(--g-line);
+		border-radius: 0;
+		box-shadow:
+			0 6px 18px rgba(0, 0, 0, 0.5),
+			inset 0 -1px 0 rgba(255, 255, 255, 0.06);
 	}
 	.defense-map-top-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 8px 14px;
+		flex-wrap: wrap;
+		gap: 6px 14px;
 		min-width: 0;
 	}
 	.defense-map-title {
@@ -964,6 +1011,7 @@
 		flex-direction: column;
 		gap: 1px;
 		min-width: 0;
+		flex: 1 1 180px;
 	}
 	.defense-map-title strong {
 		font-size: 1.02rem;
@@ -971,22 +1019,19 @@
 		letter-spacing: 0.03em;
 		color: #8dffb0;
 		text-shadow: 0 0 10px rgba(63, 224, 124, 0.35);
-		white-space: nowrap;
 	}
 	.defense-map-next {
 		font-size: 0.76rem;
 		font-weight: 600;
 		color: var(--g-ink-dim);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		line-height: 1.35;
 	}
 	.defense-map-stats {
-		pointer-events: auto;
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 7px;
-		flex: 0 0 auto;
+		flex: 0 1 auto;
 	}
 	.defense-map-stats .g-icon-btn {
 		width: 40px;
@@ -1027,177 +1072,68 @@
 		font-size: 0.72rem;
 		font-weight: 600;
 		color: rgba(196, 224, 245, 0.6);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		line-height: 1.35;
 	}
 
-	/* ── 우측 팔레트: 상단 바와 하단 바 사이 구역, 넘치면 내부 스크롤 ── */
-	.defense-palette {
+	/* ── 맵 뷰포트: 탑다운 씬 전용 영역 (투명하게 비쳐 보임) ── */
+	.defense-map-viewport {
+		grid-area: map;
+		position: relative;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
+		background: transparent;
+		box-shadow:
+			inset 0 0 0 1px rgba(0, 213, 255, 0.16),
+			inset 0 10px 18px rgba(0, 0, 0, 0.45),
+			inset 0 -10px 18px rgba(0, 0, 0, 0.45);
+	}
+	.defense-map-canvas {
 		position: absolute;
-		right: calc(env(safe-area-inset-right, 0px) + 8px);
-		top: calc(env(safe-area-inset-top, 0px) + 104px);
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
-		width: 84px;
-		overflow-y: auto;
-		overscroll-behavior: contain;
-		touch-action: pan-y;
+		inset: 0;
+		display: block;
+		touch-action: none;
+		cursor: crosshair;
+	}
+
+	/* ── 커맨드 패널 ── */
+	.defense-command-panel {
+		grid-area: panel;
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
-		padding: 2px;
-		scrollbar-width: none;
+		gap: 8px;
+		padding: 9px calc(env(safe-area-inset-right, 0px) + 12px)
+			calc(env(safe-area-inset-bottom, 0px) + 10px)
+			calc(env(safe-area-inset-left, 0px) + 12px);
+		background: var(--g-panel);
+		border-top: 2px solid var(--g-line);
+		box-shadow:
+			0 -6px 18px rgba(0, 0, 0, 0.5),
+			inset 0 1px 0 rgba(255, 255, 255, 0.07);
+		color: var(--g-ink);
 	}
-	.defense-palette::-webkit-scrollbar {
+	.defense-panel-status:empty {
 		display: none;
 	}
-	.palette-btn {
-		position: relative;
-		flex: 0 0 auto;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 2px;
-		min-height: 74px;
-		padding: 7px 4px 6px;
-		border-radius: var(--g-radius);
-		border: 1.5px solid var(--g-line-soft);
-		background: linear-gradient(180deg, rgba(24, 48, 78, 0.92), rgba(10, 22, 40, 0.94));
-		color: var(--g-ink);
-		font-family: var(--g-font);
-		font-size: 0.72rem;
-		font-weight: 800;
-		cursor: pointer;
-		touch-action: pan-y;
-		-webkit-tap-highlight-color: transparent;
-		box-shadow:
-			0 4px 14px rgba(0, 0, 0, 0.4),
-			inset 0 1px 0 rgba(255, 255, 255, 0.14);
-		transition:
-			transform 0.08s ease,
-			border-color 0.12s ease,
-			box-shadow 0.12s ease;
-	}
-	.palette-btn::before {
-		content: '';
-		position: absolute;
-		left: 0;
-		top: 10px;
-		bottom: 10px;
-		width: 4px;
-		border-radius: 0 3px 3px 0;
-		background: var(--g-line);
-	}
-	.palette-btn.ground::before { background: #ff8830; box-shadow: 0 0 8px rgba(255, 136, 48, 0.8); }
-	.palette-btn.antiair::before { background: #33ccff; box-shadow: 0 0 8px rgba(51, 204, 255, 0.8); }
-	.palette-btn.hybrid::before { background: #bb66ff; box-shadow: 0 0 8px rgba(187, 102, 255, 0.8); }
-	.palette-btn.wall::before { background: #9fc4e4; box-shadow: 0 0 8px rgba(159, 196, 228, 0.8); }
-	.palette-btn:active:not(:disabled) {
-		transform: scale(0.95);
-	}
-	.palette-btn.active {
-		border-color: var(--g-gold);
-		background: linear-gradient(180deg, rgba(96, 72, 14, 0.95), rgba(58, 42, 6, 0.95));
-		box-shadow:
-			0 0 0 2px rgba(255, 211, 77, 0.8),
-			0 0 18px rgba(255, 211, 77, 0.45),
-			inset 0 1px 0 rgba(255, 255, 255, 0.2);
-	}
-	.palette-btn:disabled {
-		opacity: 0.45;
-		cursor: default;
-	}
-	.palette-btn:disabled .palette-icon,
-	.palette-btn:disabled .palette-cursor,
-	.palette-btn:disabled .palette-glyph {
-		filter: grayscale(0.85);
-	}
-	.palette-btn.unaffordable .palette-price {
-		color: var(--g-red);
-	}
-	.palette-icon {
-		width: 38px;
-		height: 38px;
-		object-fit: contain;
-		pointer-events: none;
-		-webkit-user-drag: none;
-		filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55));
-	}
-	.palette-cursor {
-		width: 0;
-		height: 0;
-		margin: 8px 0 10px;
-		border-left: 9px solid var(--g-ink);
-		border-top: 6px solid transparent;
-		border-bottom: 6px solid transparent;
-		transform: rotate(38deg);
-		filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
-	}
-	.palette-glyph {
-		font-size: 1.25rem;
-		line-height: 1.15;
-		color: var(--g-cyan);
-		text-shadow: 0 0 8px rgba(25, 211, 255, 0.5);
-	}
-	.palette-label {
-		line-height: 1.1;
-		text-align: center;
-		word-break: keep-all;
-	}
-	.palette-price {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		color: var(--g-gold);
-		font-size: 0.74rem;
-		font-weight: 900;
-		font-variant-numeric: tabular-nums;
-		background: rgba(4, 12, 22, 0.65);
-		border: 1px solid rgba(255, 211, 77, 0.35);
-		border-radius: 999px;
-		padding: 1px 8px 1px 4px;
-	}
-	.palette-price .g-coin-ic {
-		width: 13px;
-		height: 13px;
-	}
-	.palette-count {
-		position: absolute;
-		top: 5px;
-		right: 5px;
-		font-size: 0.62rem;
-		font-weight: 800;
-		font-variant-numeric: tabular-nums;
-		color: var(--g-ink-dim);
-		background: rgba(4, 12, 22, 0.7);
-		border-radius: 999px;
-		padding: 1px 6px;
-	}
-	.rotate-glyph {
-		font-size: 1.05rem;
-		line-height: 1;
-		color: var(--g-ink);
-	}
-
-	/* ── 줌: 상단 바 아래 좌측 구역 ── */
-	.defense-zoom {
-		position: absolute;
-		left: calc(env(safe-area-inset-left, 0px) + 8px);
-		top: calc(env(safe-area-inset-top, 0px) + 104px);
+	.defense-panel-status {
 		display: flex;
 		flex-direction: column;
 		gap: 7px;
 	}
-
-	/* ── 벽 드래그 누적 비용: 하단 바 위 중앙 ── */
+	.defense-feedback {
+		align-self: center;
+		background: rgba(24, 18, 4, 0.92);
+		border: 1.5px solid rgba(255, 211, 77, 0.7);
+		color: #ffe9a8;
+		border-radius: 999px;
+		padding: 7px 16px;
+		font-size: 0.84rem;
+		font-weight: 800;
+		text-align: center;
+		animation: g-pop 0.16s ease-out;
+	}
 	.defense-drag-cost {
-		position: absolute;
-		top: calc(env(safe-area-inset-top, 0px) + 104px);
-		left: calc(60px + (100vw - 160px) / 2);
-		max-width: calc(100vw - 176px);
-		transform: translateX(-50%);
-		pointer-events: none;
+		align-self: center;
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
@@ -1208,31 +1144,22 @@
 		font-size: 0.86rem;
 		font-weight: 800;
 		font-variant-numeric: tabular-nums;
-		padding: 7px 16px;
+		padding: 6px 16px;
 		white-space: nowrap;
-		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 	}
 	.defense-drag-cost .g-coin-ic {
 		width: 14px;
 		height: 14px;
 	}
-
-	/* ── 이동 배너: 하단 바 위 중앙 (선택 패널과 동시 표시 없음) ── */
 	.defense-move-banner {
-		position: absolute;
-		left: calc((100% - 92px) / 2);
-		transform: translateX(-50%);
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
 		display: flex;
 		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
 		gap: 8px;
-		max-width: calc(100vw - 124px);
-		padding: 8px 10px 8px 16px;
-		border-color: rgba(63, 224, 124, 0.65);
-		border-radius: 999px;
-		font-size: 0.84rem;
+		font-size: 0.86rem;
 		font-weight: 700;
-		white-space: nowrap;
+		color: #c9ffd8;
 		animation: g-pop 0.16s ease-out;
 	}
 	.defense-move-banner .g-btn {
@@ -1241,13 +1168,12 @@
 		padding: 8px 16px;
 	}
 
-	/* ── 선택 패널: 하단 바 위 왼쪽, 팔레트 구역 침범 금지 ── */
+	/* 선택 정보 구역 */
 	.defense-select-panel {
-		position: absolute;
-		left: calc(env(safe-area-inset-left, 0px) + 8px);
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
-		width: min(440px, calc(100vw - 124px));
-		padding: 10px 12px 12px;
+		background: rgba(4, 12, 22, 0.55);
+		border: 1px solid var(--g-line-soft);
+		border-radius: var(--g-radius-sm);
+		padding: 9px 12px 11px;
 		animation: g-slide-up 0.18s ease-out;
 	}
 	.select-head {
@@ -1255,11 +1181,12 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 10px;
-		margin-bottom: 9px;
+		margin-bottom: 8px;
 	}
 	.select-head strong {
 		display: inline-flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 8px;
 		font-size: 0.98rem;
 		font-weight: 900;
@@ -1313,58 +1240,219 @@
 		padding: 10px 18px;
 	}
 
-	/* ── 하단 액션 바: 팔레트 구역을 제외한 영역 중앙 ── */
-	.defense-map-bottom {
-		position: absolute;
-		left: calc(env(safe-area-inset-left, 0px) + 8px);
-		right: calc(env(safe-area-inset-right, 0px) + 100px);
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+	.defense-panel-main {
 		display: flex;
+		align-items: stretch;
+		justify-content: center;
+		gap: 14px;
+		min-width: 0;
+	}
+
+	/* ── 기물 커맨드 그리드: 3열 고정, 넘치면 영역 내 스크롤 ── */
+	.defense-palette {
+		display: grid;
+		grid-template-columns: repeat(3, 58px);
+		gap: 7px;
+		align-content: start;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		touch-action: pan-y;
+		padding: 2px;
+		scrollbar-width: none;
+	}
+	.defense-palette::-webkit-scrollbar {
+		display: none;
+	}
+	.palette-btn {
+		position: relative;
+		display: flex;
+		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 12px;
-		pointer-events: none;
+		gap: 2px;
+		min-height: 68px;
+		padding: 6px 2px 5px;
+		border-radius: var(--g-radius-sm);
+		border: 1.5px solid var(--g-line-soft);
+		background: linear-gradient(180deg, rgba(24, 48, 78, 0.92), rgba(10, 22, 40, 0.94));
+		color: var(--g-ink);
+		font-family: var(--g-font);
+		font-size: 0.68rem;
+		font-weight: 800;
+		cursor: pointer;
+		touch-action: pan-y;
+		-webkit-tap-highlight-color: transparent;
+		box-shadow:
+			0 4px 14px rgba(0, 0, 0, 0.4),
+			inset 0 1px 0 rgba(255, 255, 255, 0.14);
+		transition:
+			transform 0.08s ease,
+			border-color 0.12s ease,
+			box-shadow 0.12s ease;
 	}
-	.defense-map-bottom .g-btn {
-		pointer-events: auto;
+	.palette-btn::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 8px;
+		bottom: 8px;
+		width: 4px;
+		border-radius: 0 3px 3px 0;
+		background: var(--g-line);
+	}
+	.palette-btn.ground::before { background: #ff8830; box-shadow: 0 0 8px rgba(255, 136, 48, 0.8); }
+	.palette-btn.antiair::before { background: #33ccff; box-shadow: 0 0 8px rgba(51, 204, 255, 0.8); }
+	.palette-btn.hybrid::before { background: #bb66ff; box-shadow: 0 0 8px rgba(187, 102, 255, 0.8); }
+	.palette-btn.wall::before { background: #9fc4e4; box-shadow: 0 0 8px rgba(159, 196, 228, 0.8); }
+	.palette-btn:active:not(:disabled) {
+		transform: scale(0.95);
+	}
+	.palette-btn.active {
+		border-color: var(--g-gold);
+		background: linear-gradient(180deg, rgba(96, 72, 14, 0.95), rgba(58, 42, 6, 0.95));
+		box-shadow:
+			0 0 0 2px rgba(255, 211, 77, 0.8),
+			0 0 18px rgba(255, 211, 77, 0.45),
+			inset 0 1px 0 rgba(255, 255, 255, 0.2);
+	}
+	.palette-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+	.palette-btn:disabled .palette-icon,
+	.palette-btn:disabled .palette-cursor,
+	.palette-btn:disabled .palette-glyph {
+		filter: grayscale(0.85);
+	}
+	.palette-btn.unaffordable .palette-price {
+		color: var(--g-red);
+	}
+	.palette-icon {
+		width: 30px;
+		height: 30px;
+		object-fit: contain;
+		pointer-events: none;
+		-webkit-user-drag: none;
+		filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55));
+	}
+	.palette-cursor {
+		width: 0;
+		height: 0;
+		margin: 7px 0 9px;
+		border-left: 9px solid var(--g-ink);
+		border-top: 6px solid transparent;
+		border-bottom: 6px solid transparent;
+		transform: rotate(38deg);
+		filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+	}
+	.palette-glyph {
+		font-size: 1.15rem;
+		line-height: 1.15;
+		color: var(--g-cyan);
+		text-shadow: 0 0 8px rgba(25, 211, 255, 0.5);
+	}
+	.palette-label {
+		line-height: 1.1;
+		text-align: center;
+		word-break: keep-all;
+	}
+	.palette-price {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		color: var(--g-gold);
+		font-size: 0.7rem;
+		font-weight: 900;
+		font-variant-numeric: tabular-nums;
+		background: rgba(4, 12, 22, 0.65);
+		border: 1px solid rgba(255, 211, 77, 0.35);
+		border-radius: 999px;
+		padding: 1px 7px 1px 3px;
+	}
+	.palette-price .g-coin-ic {
+		width: 12px;
+		height: 12px;
+	}
+	.palette-count {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		font-size: 0.6rem;
+		font-weight: 800;
+		font-variant-numeric: tabular-nums;
+		color: var(--g-ink-dim);
+		background: rgba(4, 12, 22, 0.7);
+		border-radius: 999px;
+		padding: 1px 5px;
+	}
+	.rotate-glyph {
+		font-size: 1rem;
+		line-height: 1;
+		color: var(--g-ink);
+	}
+
+	/* ── 액션 구역: 줌 + 맵 진입 + 라운드 시작 ── */
+	.defense-panel-actions {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		justify-content: center;
+		gap: 9px;
+		min-width: 132px;
+	}
+	.defense-zoom {
+		display: flex;
+		gap: 7px;
+		justify-content: center;
+	}
+	.defense-zoom .g-icon-btn {
+		width: 44px;
+		height: 44px;
+		min-width: 44px;
 	}
 	.defense-mode-btn {
-		min-height: 52px;
+		min-height: 48px;
 		border-radius: 14px;
-		padding: 12px 20px;
-		font-size: 0.92rem;
+		padding: 11px 16px;
+		font-size: 0.9rem;
 		white-space: nowrap;
 	}
 	.defense-start-btn {
 		white-space: nowrap;
 	}
 
-	/* ── 좁은 화면(세로 폰 등): 팔레트 축소, 상단 바 압축 ── */
+	/* ── 가로 화면: 우측 커맨드 패널 ── */
+	@media (orientation: landscape) and (min-width: 640px) {
+		.defense-map {
+			grid-template-rows: auto minmax(0, 1fr);
+			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas:
+				'top top'
+				'map panel';
+		}
+		.defense-command-panel {
+			border-top: none;
+			border-left: 2px solid var(--g-line);
+			box-shadow:
+				-6px 0 18px rgba(0, 0, 0, 0.5),
+				inset 1px 0 0 rgba(255, 255, 255, 0.07);
+			padding-top: 12px;
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+		}
+		.defense-panel-main {
+			flex-direction: column;
+			align-items: center;
+		}
+		.defense-panel-actions {
+			width: 100%;
+			max-width: 196px;
+		}
+	}
+
+	/* ── 좁은 세로 화면: 카드 축소로 3열 유지, 상단 바 압축 ── */
 	@media (max-width: 640px) {
-		.defense-palette {
-			width: 68px;
-		}
-		.palette-btn {
-			min-height: 66px;
-			font-size: 0.68rem;
-		}
-		.palette-icon {
-			width: 32px;
-			height: 32px;
-		}
-		.defense-map-bottom {
-			right: calc(env(safe-area-inset-right, 0px) + 84px);
-			gap: 9px;
-		}
-		.defense-move-banner {
-			left: calc((100% - 76px) / 2);
-		}
-		.defense-select-panel {
-			width: calc(100vw - 108px);
-		}
-		.defense-map-hint {
-			display: none;
-		}
 		.defense-map-title strong {
 			font-size: 0.92rem;
 		}
@@ -1378,55 +1466,51 @@
 			font-size: 0.76rem;
 			padding: 4px 8px 4px 5px;
 		}
+		.defense-palette {
+			grid-template-columns: repeat(3, 52px);
+			gap: 6px;
+		}
+		.palette-btn {
+			min-height: 62px;
+			font-size: 0.64rem;
+		}
+		.palette-icon {
+			width: 27px;
+			height: 27px;
+		}
+		.defense-panel-main {
+			gap: 10px;
+		}
+		.defense-panel-actions {
+			min-width: 118px;
+		}
 		.defense-start-btn {
-			padding: 13px 22px;
+			padding: 13px 18px;
 			font-size: 1rem;
 			min-height: 52px;
 		}
 		.defense-mode-btn {
-			padding: 11px 14px;
-			font-size: 0.86rem;
-			min-height: 48px;
+			padding: 11px 12px;
+			font-size: 0.84rem;
+			min-height: 46px;
 		}
 	}
-	/* 아주 좁은 세로 화면: 시간 칩을 숨겨 상단 바 겹침 방지 */
-	@media (max-width: 430px) {
-		.defense-map-stats .g-chip:nth-child(3) {
-			display: none;
-		}
-	}
-	/* 낮은 가로 화면: 상단 바·팔레트·패널 압축, 줌은 우하단 행으로 이동해
-	   선택 패널(좌하단)과 겹치지 않게 한다 */
+	/* 낮은 가로 화면: 상단 바·카드 압축 */
 	@media (max-height: 500px) {
-		.defense-zoom {
-			left: auto;
-			top: auto;
-			right: calc(env(safe-area-inset-right, 0px) + 8px);
-			bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-			flex-direction: row;
-		}
-		.defense-map-bottom {
-			right: calc(env(safe-area-inset-right, 0px) + 168px);
-		}
 		.defense-map-top {
-			padding: 6px 10px 5px;
+			padding-top: calc(env(safe-area-inset-top, 0px) + 6px);
+			padding-bottom: 6px;
 			gap: 3px;
 		}
 		.defense-map-title strong {
 			font-size: 0.92rem;
 		}
 		.palette-btn {
-			min-height: 60px;
+			min-height: 58px;
 		}
 		.palette-icon {
-			width: 28px;
-			height: 28px;
-		}
-		.defense-select-panel {
-			padding: 8px 10px 10px;
-		}
-		.select-head {
-			margin-bottom: 6px;
+			width: 25px;
+			height: 25px;
 		}
 		.select-actions .select-main {
 			min-height: 44px;

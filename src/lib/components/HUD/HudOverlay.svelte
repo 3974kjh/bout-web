@@ -682,7 +682,17 @@
 	});
 </script>
 
-<div class={['hud', { defense: isDefense }]}>
+<div
+	class={[
+		'hud',
+		{
+			defense: isDefense,
+			'defense-map': defenseMapView,
+			'defense-waiting':
+				isDefense && defenseState?.phase === 'waiting' && !defenseMapView
+		}
+	]}
+>
 	<!-- ── HP 위험 비넷 (HP 30% 이하) ─────────────────────────────────────── -->
 	{#if hpPct < 30}
 		<div class="danger-vignette" style="opacity:{(1 - hpPct / 30) * 0.75};"></div>
@@ -907,8 +917,8 @@
 	{#if isDefense && defenseBanner}
 		<div class="defense-banner">{defenseBanner}</div>
 	{/if}
-	{#if isDefense && defenseToast}
-		<div class={['defense-toast', { 'in-map': defenseMapView }]}>{defenseToast}</div>
+	{#if isDefense && defenseToast && !defenseMapView}
+		<div class="defense-toast">{defenseToast}</div>
 	{/if}
 
 	<!-- ── 일시정지 (ESC) ───────────────────────────────────────────────────── -->
@@ -2217,19 +2227,53 @@
 	.hud.defense .center-panel {
 		display: none;
 	}
+	/* 설치 모드에서는 오버레이 프레임이 상단 바를 가지므로 기존 상단 HUD 숨김 */
+	.hud.defense-map .hud-top,
+	.hud.defense-map .exp-bar-wrap {
+		display: none;
+	}
+	/* 진입·전투 프레임: 상단 정보 바가 게임 뷰포트와 분리된 패널 영역 */
+	.hud.defense:not(.defense-map) .hud-top {
+		background: var(--g-panel);
+		border-bottom: 1px solid var(--g-line-soft);
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+		z-index: 20;
+	}
 	.defense-top {
-		position: absolute;
-		top: calc(env(safe-area-inset-top, 0px) + 206px);
-		left: 50%;
-		transform: translateX(-50%);
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
-		padding: 9px 14px 10px;
+		padding: 9px calc(env(safe-area-inset-right, 0px) + 14px) 10px
+			calc(env(safe-area-inset-left, 0px) + 14px);
 		pointer-events: none;
 		z-index: 30;
-		width: min(640px, calc(100vw - 24px));
+		border: none;
+		border-bottom: 2px solid var(--g-line);
+		border-radius: 0;
 		box-sizing: border-box;
+	}
+	/* 하단 컨트롤 프레임 (터치 기기): 조이스틱·버튼 전용 영역 */
+	@media (pointer: coarse) {
+		.hud.defense:not(.defense-map)::after {
+			content: '';
+			position: absolute;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			height: calc(env(safe-area-inset-bottom, 0px) + 182px);
+			background: var(--g-panel);
+			border-top: 2px solid var(--g-line);
+			box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.5);
+			z-index: 5;
+			pointer-events: none;
+		}
+		/* 세로 대기 상태: 액션 버튼 행까지 프레임 안에 포함 */
+		@media (orientation: portrait) {
+			.hud.defense-waiting:not(.defense-map)::after {
+				height: calc(env(safe-area-inset-bottom, 0px) + 262px);
+			}
+		}
 	}
 	.defense-core-row {
 		display: flex;
@@ -2290,10 +2334,13 @@
 		white-space: nowrap;
 	}
 	.defense-banner {
-		position: absolute;
-		top: 44%;
-		left: 50%;
-		transform: translateX(-50%);
+		position: relative;
+		width: fit-content;
+		margin: 12px auto 0;
+		padding: 8px 22px;
+		background: rgba(9, 19, 34, 0.9);
+		border: 1.5px solid var(--g-line);
+		border-radius: 999px;
 		z-index: 40;
 		pointer-events: none;
 		color: #fff;
@@ -2307,12 +2354,11 @@
 		max-width: 92vw;
 		animation: g-pop 0.2s ease-out;
 	}
-	/* 토스트: 상단 디펜스 패널 아래 중앙 고정 (설치 모드 포함) */
+	/* 토스트: 상단 프레임 아래 스트립 영역 */
 	.defense-toast {
-		position: absolute;
-		top: calc(env(safe-area-inset-top, 0px) + 292px);
-		left: 50%;
-		transform: translateX(-50%);
+		position: relative;
+		width: fit-content;
+		margin: 10px auto 0;
 		z-index: 45;
 		pointer-events: none;
 		background: rgba(24, 18, 4, 0.92);
@@ -2329,12 +2375,6 @@
 		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 		animation: g-slide-down 0.18s ease-out;
 	}
-	/* 설치 모드 토스트: 상단 바(96px 구역) 아래, 줌 버튼 구역과 겹치지 않게 */
-	.defense-toast.in-map {
-		top: calc(env(safe-area-inset-top, 0px) + 104px);
-		left: calc(60px + (100vw - 160px) / 2);
-		max-width: calc(100vw - 176px);
-	}
 	.defense-enter-actions {
 		position: absolute;
 		bottom: calc(env(safe-area-inset-bottom, 0px) + 30px);
@@ -2344,6 +2384,10 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+		padding: 8px 10px;
+		background: rgba(9, 19, 34, 0.88);
+		border: 1px solid var(--g-line-soft);
+		border-radius: 18px;
 		/* .hud 가 pointer-events:none 이라 명시하지 않으면 버튼 클릭이 통과한다 */
 		pointer-events: auto;
 	}
@@ -2358,25 +2402,12 @@
 		white-space: nowrap;
 	}
 	@media (pointer: coarse) and (orientation: landscape) {
-		/* 가로: 스틱·버튼 사이 중앙 하단, 디펜스 패널은 상단 HUD 바로 아래 */
-		.defense-top {
-			top: calc(env(safe-area-inset-top, 0px) + 150px);
-		}
-		.defense-toast {
-			top: calc(env(safe-area-inset-top, 0px) + 234px);
-		}
-		.defense-banner {
-			top: 64%;
-		}
+		/* 가로: 액션 바는 하단 프레임 안 스틱·버튼 사이 중앙 */
 		.defense-enter-actions {
 			bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
 		}
 	}
 	@media (pointer: coarse) and (orientation: portrait) {
-		/* 세로: 액션 바는 스틱·점프 버튼 위, 토스트는 그 위 */
-		.defense-top {
-			top: calc(env(safe-area-inset-top, 0px) + 226px);
-		}
 		/* 세로 디펜스: 좌측 패널 높이를 제한해 디펜스 패널과 겹치지 않게 */
 		.hud.defense .evo-wrap {
 			height: 48px;
@@ -2386,28 +2417,9 @@
 			overflow-y: auto;
 			pointer-events: auto;
 		}
-		.defense-toast {
-			top: auto;
-			bottom: calc(env(safe-area-inset-bottom, 0px) + 266px);
-		}
-		.defense-toast.in-map {
-			top: calc(env(safe-area-inset-top, 0px) + 104px);
-			bottom: auto;
-		}
-		/* 일시정지 터치 버튼(하단 190px까지) 위로 올려 겹침 방지 */
+		/* 액션 바는 하단 프레임 상단 행 (터치 컨트롤 위) */
 		.defense-enter-actions {
 			bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
-		}
-	}
-	@media (max-width: 820px) and (pointer: fine) {
-		.defense-top {
-			top: calc(env(safe-area-inset-top, 0px) + 150px);
-		}
-		.defense-toast {
-			top: calc(env(safe-area-inset-top, 0px) + 234px);
-		}
-		.defense-toast.in-map {
-			top: calc(env(safe-area-inset-top, 0px) + 104px);
 		}
 	}
 	@media (max-width: 640px) {
@@ -2433,8 +2445,11 @@
 		}
 	}
 	@media (max-width: 430px) {
-		.defense-core-row .g-chip:last-child {
-			display: none;
+		.defense-core-row {
+			flex-wrap: wrap;
+		}
+		.defense-core-bar {
+			flex: 1 1 120px;
 		}
 	}
 </style>

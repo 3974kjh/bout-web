@@ -1444,10 +1444,10 @@ export class GameEngine {
 	private updateDefense(dt: number): void {
 		const defense = this.defense!;
 		const plan = defenseWavePlan(this.defenseWave);
-		// 전체 경과 시간: 대기+라운드 포함 (일시정지/카드 선택 중에는 이 함수가 안 돈다)
-		this.defenseElapsedSec += dt;
 
 		if (this.defensePhase === 'waiting') {
+			// 대기 상태(설치/맵 진입)에서는 경과 시간이 흐르지 않는다.
+			// 시간은 라운드 진행 중에만 적산된다 (일시정지/카드 선택 중에도 멈춤).
 			// 라운드 시작 버튼을 누르기 전에는 아무것도 진행되지 않는다.
 			// 코어 연출만 돌리고, 맵 진입 모드에서는 남은 코인을 주울 수 있다.
 			defense.update(dt, [], this.player.upgrades);
@@ -1469,6 +1469,8 @@ export class GameEngine {
 		}
 
 		this.defenseRoundSec += dt;
+		// 전체 경과 시간(15분 목표 표시용)도 라운드 진행 중에만 흐른다
+		this.defenseElapsedSec += dt;
 		// 라운드가 길어지면 압박 증가: 스폰 간격 단축 + 신규 적 강화
 		const overtimeSec = Math.max(0, this.defenseRoundSec - DEFENSE.overtimeStartSec);
 		const overtimeBonus = Math.min(
