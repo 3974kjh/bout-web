@@ -167,6 +167,18 @@ export class WaveSystem {
 		};
 	}
 
+	/** 디펜스 보스 — 웨이브 기준 고정 수치 (서바이벌 보스 처치 스케일과 분리) */
+	getDefenseBossConfig(wave: number): MonsterConfig {
+		const final = wave >= 10;
+		const t = BOSS_TEMPLATES[final ? 1 : 0];
+		return {
+			...t,
+			hp: final ? 820 : 520,
+			attack: final ? 48 : 32,
+			defense: final ? 20 : 14
+		};
+	}
+
 	getBossConfig(): MonsterConfig {
 		const t = BOSS_TEMPLATES[this.bossCount % BOSS_TEMPLATES.length];
 		const ss = 1 + this.bossCount * 0.50; // 보스 처치마다 50% 강화

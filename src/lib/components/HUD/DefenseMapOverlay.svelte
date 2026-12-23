@@ -72,6 +72,8 @@
 	let mapRect = $state({ x: 0, y: 0, w: 0, h: 0 });
 	// 패널 상태 영역에 표시하는 피드백 (토스트를 맵 위에 띄우지 않는다)
 	let feedback = $state('');
+	let paused = $state(false);
+	let cardOpen = $state(false);
 	let feedbackTimer = 0;
 	// 즉각 피드백: 코인 획득 시 칩 팝, 설치 성공 시 건설 섹션 글로우 팝
 	let coinPop = $state(false);
@@ -288,7 +290,7 @@
 				defense.turrets,
 				defense.walls,
 				defense.coins,
-				{ ignoreId: moving.id, free: true }
+				{ ignoreId: moving.id, free: true, blockers: defense.blockers }
 			);
 			let range = 0;
 			if (movingTurret) {
@@ -317,7 +319,8 @@
 			orientation,
 			defense.turrets,
 			defense.walls,
-			defense.coins
+			defense.coins,
+			{ blockers: defense.blockers }
 		);
 		return {
 			kind: tool,
@@ -331,7 +334,7 @@
 				tool === 'wall'
 					? 0
 					: DEFENSE.turrets[tool].range *
-						(snapped.padIndex >= 0 ? DEFENSE.padRangeBonusMult : 1),
+						(snapped.padIndex >= 0 ? DEFENSE.padRangeBonusMult : 1) * defense.turretRangeMult,
 			reason,
 			padIndex: snapped.padIndex
 		};
@@ -474,7 +477,17 @@
 			feedbackTimer = window.setTimeout(() => (feedback = ''), 2600);
 		};
 		EventBus.on('defense-feedback', onFeedback);
+		const onPauseSet = (...args: unknown[]) => {
+			paused = !!(args[0] as { paused: boolean }).paused;
+		};
+		EventBus.on('game-pause-set', onPauseSet);
+		const onCardOpen = () => (cardOpen = true);
+		const onCardChosen = () => (cardOpen = false);
+		EventBus.on('level-up', onCardOpen);
+		EventBus.on('field-card-offer', onCardOpen);
+		EventBus.on('upgrade-chosen', onCardChosen);
 		const onKey = (e: KeyboardEvent) => {
+			if (paused || cardOpen) return;
 			if (e.code === 'Escape') {
 				// 설치 모드 Esc 우선순위: 이동 취소 → 구조물 선택 해제(액션 아이콘 닫기)
 				// → 건설 도구 취소(연속 설치 종료, 고스트/범위 링 제거).
@@ -511,6 +524,10 @@
 			clearTimeout(coinPopTimer);
 			clearTimeout(buildPopTimer);
 			EventBus.off('defense-feedback', onFeedback);
+			EventBus.off('game-pause-set', onPauseSet);
+			EventBus.off('level-up', onCardOpen);
+			EventBus.off('field-card-offer', onCardOpen);
+			EventBus.off('upgrade-chosen', onCardChosen);
 			window.removeEventListener('keydown', onKey, true);
 		};
 	});
@@ -557,7 +574,8 @@
 			orientation,
 			defense.turrets,
 			defense.walls,
-			defense.coins
+			defense.coins,
+			{ blockers: defense.blockers }
 		);
 		// 드래그 연속 설치 중에는 불가능한 셀을 조용히 건너뛴다 (토스트 스팸 방지)
 		if (quiet && reason) return;

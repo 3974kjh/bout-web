@@ -94,6 +94,11 @@ export class GameEngine {
 	/** 현재 라운드 진행 시간(초) — overtime 압박 판정용 */
 	private defenseRoundSec = 0;
 	private spawnQueue = 0;
+	private defenseFlyingQueue: boolean[] = [];
+	private defenseSpawnDirQueue: number[] = [];
+	private defenseOvertimeStacks = 0;
+	private defenseHealthSupplySpawned = 0;
+	private defenseCardSupplySpawned = 0;
 	private spawnTimer = 0;
 	private bossPending = false;
 	private bossSpawnTimer = 0;
@@ -241,8 +246,12 @@ export class GameEngine {
 	private enemyProjectileHandler = (...args: unknown[]): void => {
 		const d = args[0] as { pos: THREE.Vector3; dir: THREE.Vector3; damage: number; speed: number };
 		const t = Math.max(0, this.survivalTime);
-		const timeScale = 1 + 0.55 * Math.min(t / VICTORY_SURVIVAL_SECONDS, 1);
-		const brutal = lateGameBrutality(this.levelSystem.level);
+		const timeScale =
+			this.mode === 'defense' ? 1 : 1 + 0.55 * Math.min(t / VICTORY_SURVIVAL_SECONDS, 1);
+		const brutal =
+			this.mode === 'defense'
+				? { enemyProjectileSpeedMul: 1 }
+				: lateGameBrutality(this.levelSystem.level);
 		const spd = d.speed * timeScale * brutal.enemyProjectileSpeedMul;
 		this.projectiles.push(
 			this.projectilePool.acquireEnemy(this.scene, d.pos.clone(), d.dir.clone(), spd, d.damage)
@@ -361,6 +370,24 @@ export class GameEngine {
 		this.defenseView = 'enter';
 		this.defenseRoundSec = 0;
 		this.spawnQueue = plan.enemyCount;
+		this.defenseFlyingQueue = Array.from({ length: plan.enemyCount }, (_, i) => i < plan.flyingCount);
+		this.defenseSpawnDirQueue = Array.from(
+			{ length: plan.enemyCount },
+			(_, i) => this.spawnDirs[i % Math.max(1, this.spawnDirs.length)] ?? 0
+		);
+		for (const queue of [this.defenseFlyingQueue, this.defenseSpawnDirQueue]) {
+			for (let i = queue.length - 1; i > 0; i--) {
+				const j = Math.floor(Math.random() * (i + 1));
+				[queue[i], queue[j]] = [queue[j], queue[i]];
+			}
+		}
+		this.defenseOvertimeStacks = 0;
+		this.defenseHealthSupplySpawned = 0;
+		this.defenseCardSupplySpawned = 0;
+		for (const pot of this.platformHealthPotions) pot.dispose();
+		for (const cache of this.platformCardCaches) cache.dispose();
+		this.platformHealthPotions = [];
+		this.platformCardCaches = [];
 		this.spawnTimer = 0;
 		this.bossPending = plan.hasBoss;
 		this.bossSpawnTimer = 6;
@@ -372,8 +399,7 @@ export class GameEngine {
 		});
 		this.emitDefenseState();
 	};
-	private groundYAt = (x: number, z: number): number =>
-		this.stage.getGroundHeight(x, z, this.player.group.position.y + 2);
+	private groundYAt = (_x: number, _z: number): number => 0;
 
 	constructor(container: HTMLElement, options?: GameEngineOptions) {
 		this.container = container;
@@ -537,8 +563,11 @@ export class GameEngine {
 					proj.chainCount = cfg.chainCount > 0 ? cfg.chainCount + (level >= 3 ? 1 : 0) : 0;
 					proj.chainRange = cfg.chainRange;
 					proj.chainDamageRatio = cfg.chainDamageRatio;
+					proj.source = 'turret';
+					proj.targetFlying = kind === 'ground' ? false : kind === 'antiair' ? true : null;
 					this.playerProjectiles.push(proj);
-				}
+				},
+				this.stage.structureBlockers()
 			);
 			this.defensePhase = 'waiting';
 			this.defenseView = 'map';
@@ -551,6 +580,8 @@ export class GameEngine {
 			this.waveCoreHpAtStart = this.defense.coreHp;
 			this.defenseStateTimer = 0;
 			this.defenseShowRanges = false;
+			this.player.upgrades.missileDamage = 12;
+			this.player.upgrades.fireRateMs = 1250;
 		} else {
 			this.defense = null;
 		}
@@ -715,7 +746,15 @@ export class GameEngine {
 								attackRange:
 									m.defenseTarget === 'core' && !m.config.isRanged
 										? DEFENSE.coreRadius + m.config.attackRange * 0.7
-										: undefined
+										: undefined,
+								stuckEscapeMode: this.defense.isAttackingWall(m) ? 'none' : 'sidestep',
+								canRangedAttack: !this.defense.hasWallBetween(
+									m.group.position.x,
+									m.group.position.z,
+									target.x,
+									target.z
+								),
+								allowBossRangedAttack: true
 							});
 						} else {
 							m.update(dt, this.player.group.position, this.stage, this.simFrame + mi);
@@ -1069,8 +1108,8 @@ export class GameEngine {
 			p.update(dt);
 			if (!p.alive) { p.dispose(this.scene); this.playerProjectiles.splice(i, 1); continue; }
 
-			// 장애물 관통 차단 (관통 카드 없을 때만)
-			if (!canPierceObstacle) {
+			// 장애물 관통 차단 — 관통 카드는 플레이어 탄에만 적용된다.
+			if (!(p.source === 'player' && canPierceObstacle)) {
 				const pp = p.mesh.position;
 				if (this.stage.checkLineObstacle(prevPos.x, prevPos.y, prevPos.z, pp.x, pp.y, pp.z)) {
 					p.alive = false;
@@ -1098,13 +1137,14 @@ export class GameEngine {
 					for (const mi of bucket) {
 						const m = this.monsters[mi];
 						if (m.isDead() || p.hitIds.has(m.id)) continue;
+						if (p.targetFlying !== null && !!m.config.isFlying !== p.targetFlying) continue;
 						const cx = m.group.position.x;
 						const s = m.config.scale;
 						// 발~머리 중간 쪽으로 약간 낮춰, 키 큰 메시와 궤적 높이 어긋남 완화
 						const cy = m.group.position.y + 1.05 + 0.58 * s;
 						const cz = m.group.position.z;
 						// 형체에 닿는 느낌 — 기존 0.8s 대비 피격 구 확대 (스케일·미사일 크기 반영)
-						let hitRadius = (1.05 + 0.12 * Math.min(s, 2.2)) * u.missileScale * s;
+						let hitRadius = (1.05 + 0.12 * Math.min(s, 2.2)) * p.hitRadiusScale * s;
 						if (m.config.isBoss) hitRadius *= 1.14;
 						const looseR = hitRadius + 1.85;
 						if (GameEngine.segmentDistSqXZ(ax, az, bx, bz, cx, cz) > looseR * looseR) {
@@ -1114,7 +1154,7 @@ export class GameEngine {
 							continue;
 
 						p.hitIds.add(m.id);
-						const isCrit = Math.random() < 0.15;
+						const isCrit = p.source === 'player' && Math.random() < 0.15;
 						const dmg = isCrit ? p.damage * 2 : p.damage;
 						const knockDir = new THREE.Vector3()
 							.subVectors(m.group.position, p.mesh.position)
@@ -1135,7 +1175,7 @@ export class GameEngine {
 						});
 						if (isCrit) this.camCtrl.shake(0.18, 120);
 
-						if (u.isExplosive) this.triggerExplosion(p.mesh.position.clone(), u.explosionRadius, dmg);
+						if (p.source === 'player' && u.isExplosive) this.triggerExplosion(p.mesh.position.clone(), u.explosionRadius, dmg);
 						// 코어 디펜스 타워 개념: 범위/감속/전기 연쇄
 						if (p.splashRadius > 0) {
 							this.triggerExplosion(
@@ -1273,6 +1313,13 @@ export class GameEngine {
 				}
 			}
 			if (p.alive && this.defense) {
+				const wallHit = this.defense.damageWallByProjectile(prevPos, p.mesh.position, p.damage);
+				if (wallHit) {
+					p.alive = false;
+					if (wallHit === 'destroyed') this.emitDefenseState();
+				}
+			}
+			if (p.alive && this.defense) {
 				const cx = p.mesh.position.x - this.defense.corePos.x;
 				const cz = p.mesh.position.z - this.defense.corePos.z;
 				if (
@@ -1330,13 +1377,17 @@ export class GameEngine {
 		if (this.platformHealthSpawnAcc >= this.platformHealthNextIn) {
 			this.platformHealthSpawnAcc = 0;
 			this.platformHealthNextIn = 24 + Math.random() * 12;
-			this.trySpawnPlatformHealth();
+			if (!this.defense || this.defenseHealthSupplySpawned < 1) {
+				if (this.trySpawnPlatformHealth() && this.defense) this.defenseHealthSupplySpawned++;
+			}
 		}
 		this.platformCardSpawnAcc += dt;
 		if (this.platformCardSpawnAcc >= this.platformCardNextIn) {
 			this.platformCardSpawnAcc = 0;
 			this.platformCardNextIn = 24 + Math.random() * 12;
-			this.trySpawnPlatformCard();
+			if (!this.defense || this.defenseCardSupplySpawned < 1) {
+				if (this.trySpawnPlatformCard() && this.defense) this.defenseCardSupplySpawned++;
+			}
 		}
 
 		const pp = this.player.group.position;
@@ -1379,18 +1430,20 @@ export class GameEngine {
 		}
 	}
 
-	private trySpawnPlatformHealth(): void {
-		if (this.platformHealthPotions.length >= 2) return;
+	private trySpawnPlatformHealth(): boolean {
+		if (this.platformHealthPotions.length >= 2) return false;
 		const pt = this.stage.getPlatformLootPoint('health');
-		if (!pt) return;
+		if (!pt) return false;
 		this.platformHealthPotions.push(new PlatformHealthPotion(this.scene, pt));
+		return true;
 	}
 
-	private trySpawnPlatformCard(): void {
-		if (this.platformCardCaches.length >= 2) return;
+	private trySpawnPlatformCard(): boolean {
+		if (this.platformCardCaches.length >= 2) return false;
 		const pt = this.stage.getPlatformLootPoint('card');
-		if (!pt) return;
+		if (!pt) return false;
 		this.platformCardCaches.push(new PlatformCardCache(this.scene, pt));
+		return true;
 	}
 
 	private triggerLevelUp(): void {
@@ -1511,6 +1564,19 @@ export class GameEngine {
 		const spawnInterval =
 			DEFENSE.spawnIntervalSec *
 			(overtimeSec > 0 ? DEFENSE.overtimeSpawnIntervalMult : 1);
+		// 스폰이 끝난 뒤에도 압박이 작동하도록 남은 적을 10초마다 강화한다 (최대 6스택).
+		const overtimeStacks = Math.min(6, Math.floor(overtimeSec / 10));
+		while (this.defenseOvertimeStacks < overtimeStacks) {
+			this.defenseOvertimeStacks++;
+			for (const m of this.monsters) {
+				if (m.isDead()) continue;
+				m.config.attack = Math.ceil(m.config.attack * 1.04);
+				m.config.speed = Math.min(14, m.config.speed * 1.03);
+				const hpGain = Math.ceil(m.maxHp * 0.04);
+				m.maxHp += hpGain;
+				m.hp += hpGain;
+			}
+		}
 
 		// 단계 라운드 스폰 — 동시 생존 상한(모바일 품질)에 닿으면 큐를 멈춘다
 		this.spawnTimer -= dt;
@@ -1521,15 +1587,13 @@ export class GameEngine {
 		) {
 			this.spawnTimer = spawnInterval;
 			this.spawnQueue--;
-			const flyingRatio = Math.min(
-				DEFENSE.flying.ratioBase + (this.defenseWave - 1) * DEFENSE.flying.ratioPerWave,
-				DEFENSE.flying.ratioMax
-			);
-			if (Math.random() < flyingRatio) {
+			const isFlyingSpawn = this.defenseFlyingQueue.shift() ?? false;
+			const spawnDir = this.defenseSpawnDirQueue.shift();
+			if (isFlyingSpawn) {
 				// 비행 적 — 벽을 무시하고 하늘로 직행, 체력은 지상보다 낮다
 				const f = DEFENSE.flying;
 				this.spawnDefenseMonster(
-					this.applyLateGameDifficulty({
+					{
 						name: '스카이 드론',
 						hp: Math.round(f.baseHp * plan.hpScale * (1 + overtimeBonus)),
 						attack: Math.round(f.baseAttack * plan.attackScale * (1 + overtimeBonus)),
@@ -1542,8 +1606,9 @@ export class GameEngine {
 						scale: f.scale,
 						isFlying: true,
 						flyHeight: f.flyHeight
-					}),
-					false
+					},
+					false,
+					spawnDir
 				);
 			} else {
 				const cfg = this.waveSystem.getDefenseSpawnConfig(
@@ -1552,7 +1617,7 @@ export class GameEngine {
 					plan.attackScale * (1 + overtimeBonus),
 					plan.speedScale
 				);
-				this.spawnDefenseMonster(this.applyLateGameDifficulty(cfg), false);
+				this.spawnDefenseMonster(cfg, false, spawnDir);
 			}
 		}
 		if (this.bossPending) {
@@ -1560,7 +1625,7 @@ export class GameEngine {
 			if (this.bossSpawnTimer <= 0) {
 				this.bossPending = false;
 				this.spawnDefenseMonster(
-					this.applyLateGameDifficulty(this.waveSystem.getBossConfig()),
+					this.waveSystem.getDefenseBossConfig(this.defenseWave),
 					true
 				);
 				EventBus.emit('boss-incoming');
@@ -1643,10 +1708,10 @@ export class GameEngine {
 		}
 	}
 
-	private spawnDefenseMonster(config: MonsterConfig, isBoss: boolean): void {
-		const dir = this.spawnDirs[Math.floor(Math.random() * this.spawnDirs.length)] ?? 0;
-		const angle = dir + (Math.random() - 0.5) * 0.36;
-		const radius = DEFENSE.spawnRingRadius + (Math.random() - 0.5) * 10;
+	private spawnDefenseMonster(config: MonsterConfig, isBoss: boolean, dirOverride?: number): void {
+		const dir = dirOverride ?? this.spawnDirs[Math.floor(Math.random() * this.spawnDirs.length)] ?? 0;
+		const angle = dir + (Math.random() - 0.5) * 0.12;
+		const radius = DEFENSE.spawnRingRadius + (Math.random() - 0.5) * 3;
 		const b = this.stage.bounds;
 		const pos = new THREE.Vector3(
 			Math.max(b.minX + 4, Math.min(b.maxX - 4, Math.cos(angle) * radius)),
@@ -1869,6 +1934,7 @@ export class GameEngine {
 
 	/** 레벨 15+ — 스탯·사거리 몬스터 탄속·연사·보스 AOE 압박 가속 */
 	private applyLateGameDifficulty(cfg: MonsterConfig): MonsterConfig {
+		if (this.mode === 'defense') return cfg;
 		const b = lateGameBrutality(this.levelSystem.level);
 		const mul = cfg.isBoss ? b.bossStatMul : b.statMul;
 		if (mul <= 1) return cfg;

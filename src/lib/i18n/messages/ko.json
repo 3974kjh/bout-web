@@ -337,6 +337,7 @@
 		"fbUpgraded": "강화 완료",
 		"fbInsufficient": "코인이 부족합니다",
 		"fbCap": "설치 상한에 도달했습니다",
+		"fbBlocked": "건물 위에는 설치할 수 없습니다",
 		"fbSpacing": "너무 가까이 설치할 수 없습니다",
 		"fbCoreFull": "코어 체력이 가득 찼습니다",
 		"fbTooCloseCore": "코어에 너무 가깝습니다",

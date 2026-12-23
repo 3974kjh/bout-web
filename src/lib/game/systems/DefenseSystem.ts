@@ -6,6 +6,7 @@ import {
 	turretCanTarget,
 	validateDefensePlacement,
 	type DefenseBuildKind,
+	type DefensePlacementBlocker,
 	type DefenseSnapshot,
 	type DefenseTurretDesc,
 	type DefenseTurretKind,
@@ -30,6 +31,7 @@ export type DefenseFeedback =
 	| 'too-far'
 	| 'waiting-only'
 	| 'pad-occupied'
+	| 'blocked'
 	| 'upgraded'
 	| 'moved'
 	| 'max-level'
@@ -58,6 +60,7 @@ export class DefenseSystem {
 
 	private scene: THREE.Scene;
 	private onTurretFire: TurretFireFn;
+	private blockers: DefensePlacementBlocker[];
 	private turrets: DefenseTurret[] = [];
 	private walls: DefenseWall[] = [];
 	private coinDrops: CoinDropManager;
@@ -69,9 +72,10 @@ export class DefenseSystem {
 	private spawnGuideT = 0;
 	private _origin = new THREE.Vector3();
 
-	constructor(scene: THREE.Scene, onTurretFire: TurretFireFn) {
+	constructor(scene: THREE.Scene, onTurretFire: TurretFireFn, blockers: DefensePlacementBlocker[] = []) {
 		this.scene = scene;
 		this.onTurretFire = onTurretFire;
+		this.blockers = blockers;
 		this.core = new ReactorCore(scene, this.corePos.x, this.corePos.z);
 		this.coinDrops = new CoinDropManager(scene);
 		// 건설 패드 표시 (바닥 링 + 옅은 원판)
@@ -166,6 +170,8 @@ export class DefenseSystem {
 			maxWalls: DEFENSE.maxWalls,
 			turrets: this.turrets.map((t) => this.turretDesc(t)),
 			walls: this.walls.map((w) => this.wallDesc(w)),
+			blockers: this.blockers,
+			turretRangeMult: this.lastCardRangeMult,
 			pads: DEFENSE.pads.map((pad) => ({
 				x: pad.x,
 				z: pad.z,
@@ -307,8 +313,10 @@ export class DefenseSystem {
 			? DEFENSE.coinPerBossKill
 			: DEFENSE.coinPerKill + (m.config.scale >= 1.7 ? DEFENSE.coinPerKillScaleBonus : 0);
 		const drops = m.config.isBoss ? 6 : 1;
-		const per = Math.max(1, Math.floor(value / drops));
+		const base = Math.floor(value / drops);
+		const remainder = value - base * drops;
 		for (let i = 0; i < drops; i++) {
+			const per = base + (i < remainder ? 1 : 0);
 			const ox = (Math.random() - 0.5) * 3;
 			const oz = (Math.random() - 0.5) * 3;
 			if (!this.coinDrops.spawn(m.group.position.x + ox, m.group.position.z + oz, per)) {
@@ -356,7 +364,8 @@ export class DefenseSystem {
 			orientation,
 			this.turrets.map((t) => this.turretDesc(t)),
 			this.walls.map((w) => this.wallDesc(w)),
-			this.coins
+			this.coins,
+			{ blockers: this.blockers }
 		);
 		if (reason) {
 			this.feedback(reason);
@@ -512,7 +521,7 @@ export class DefenseSystem {
 			this.turrets.map((t) => this.turretDesc(t)),
 			this.walls.map((w) => this.wallDesc(w)),
 			this.coins,
-			{ ignoreId: id, free: true }
+			{ ignoreId: id, free: true, blockers: this.blockers }
 		);
 		if (reason) {
 			this.feedback(reason);
@@ -1110,6 +1119,33 @@ export class DefenseSystem {
 		return this.coreHp <= 0;
 	}
 
+	hasWallBetween(ax: number, az: number, bx: number, bz: number): boolean {
+		if (this.walls.some((w) => segmentsIntersect(ax, az, bx, bz, w.ax, w.az, w.bx, w.bz))) {
+			return true;
+		}
+		return this.pathBlockers().some((b) => segmentIntersectsRect(ax, az, bx, bz, b, 0.2));
+	}
+
+	isAttackingWall(m: Monster): boolean {
+		return this.attackWall.has(m);
+	}
+
+	damageWallByProjectile(from: THREE.Vector3, to: THREE.Vector3, damage: number): 'blocked' | 'destroyed' | false {
+		for (const w of [...this.walls]) {
+			if (!segmentsIntersect(from.x, from.z, to.x, to.z, w.ax, w.az, w.bx, w.bz)) continue;
+			const topY = w.position.y + DEFENSE.wall.height * DEFENSE.wall.levels[w.level - 1].heightMult + 0.22;
+			if (Math.min(from.y, to.y) > topY) continue;
+			if (w.takeDamage(damage)) {
+				this.walls = this.walls.filter((x) => x !== w);
+				w.dispose(this.scene);
+				this.invalidatePaths();
+				return 'destroyed';
+			}
+			return 'blocked';
+		}
+		return false;
+	}
+
 	/**
 	 * 벽 물리 차단(겹침 해소). 우회/봉쇄 시 벽 공격은 steerWaypoint +
 	 * updateWallAttacks가 맡는다. 비행 적은 벽 위를 통과한다.
@@ -1118,7 +1154,7 @@ export class DefenseSystem {
 		if (this.walls.length === 0) return;
 		const blockDist = DEFENSE.wall.thickness / 2 + 0.85;
 		for (const m of monsters) {
-			if (m.isDead() || m.config.isRanged || m.config.isFlying) continue;
+			if (m.isDead() || m.config.isFlying) continue;
 			const px = m.group.position.x;
 			const pz = m.group.position.z;
 			for (const w of this.walls) {
@@ -1174,6 +1210,10 @@ export class DefenseSystem {
 		return -DEFENSE.pathGrid.halfExtent + (i + 0.5) * DEFENSE.pathGrid.cellSize;
 	}
 
+	private pathBlockers(): DefensePlacementBlocker[] {
+		return this.blockers.filter((b) => b.topY > 2.9);
+	}
+
 	private computeBlocked(): void {
 		this.blockedCells.fill(0);
 		const blockDist = DEFENSE.pathGrid.blockDist;
@@ -1188,6 +1228,17 @@ export class DefenseSystem {
 					if (distSq < blockDist * blockDist) {
 						this.blockedCells[iz * this.gridN + ix] = 1;
 					}
+				}
+			}
+		}
+		for (const b of this.pathBlockers()) {
+			const minIx = this.cellOf(b.minX - 0.7);
+			const maxIx = this.cellOf(b.maxX + 0.7);
+			const minIz = this.cellOf(b.minZ - 0.7);
+			const maxIz = this.cellOf(b.maxZ + 0.7);
+			for (let iz = minIz; iz <= maxIz; iz++) {
+				for (let ix = minIx; ix <= maxIx; ix++) {
+					this.blockedCells[iz * this.gridN + ix] = 1;
 				}
 			}
 		}
@@ -1274,10 +1325,10 @@ export class DefenseSystem {
 	 * - 직행 경로가 벽과 안 겹치면 목표 그대로
 	 * - 우회 경로가 있으면 거리장 기울기를 따라 벽 끝으로
 	 * - 완전히 봉쇄됐으면 가장 가까운 벽으로 가서 공격 (updateWallAttacks)
-	 * 비행/원거리 적은 벽과 무관하게 직행한다.
+	 * 비행 적만 벽과 무관하게 직행한다. 원거리 지상 적도 같은 규칙을 따른다.
 	 */
 	steerWaypoint(m: Monster, targetPos: THREE.Vector3, isCoreTarget: boolean): THREE.Vector3 {
-		if (this.walls.length === 0 || m.config.isRanged || m.config.isFlying) return targetPos;
+		if (m.config.isFlying) return targetPos;
 		const px = m.group.position.x;
 		const pz = m.group.position.z;
 
@@ -1286,6 +1337,14 @@ export class DefenseSystem {
 			if (segmentsIntersect(px, pz, targetPos.x, targetPos.z, w.ax, w.az, w.bx, w.bz)) {
 				blocked = true;
 				break;
+			}
+		}
+		if (!blocked) {
+			for (const b of this.pathBlockers()) {
+				if (segmentIntersectsRect(px, pz, targetPos.x, targetPos.z, b, 0.7)) {
+					blocked = true;
+					break;
+				}
 			}
 		}
 		if (!blocked) {
@@ -1419,7 +1478,7 @@ export class DefenseSystem {
 	resolveCoreOverlap(monsters: Monster[]): void {
 		const minDist = DEFENSE.coreRadius + 0.7;
 		for (const m of monsters) {
-			if (m.isDead() || m.config.isRanged || m.config.isFlying) continue;
+			if (m.isDead() || m.config.isFlying) continue;
 			const dx = m.group.position.x - this.corePos.x;
 			const dz = m.group.position.z - this.corePos.z;
 			const d = Math.hypot(dx, dz);
@@ -1576,6 +1635,24 @@ export class DefenseSystem {
 		}
 		this.attackWall.clear();
 	}
+}
+
+function segmentIntersectsRect(
+	ax: number, az: number, bx: number, bz: number,
+	rect: DefensePlacementBlocker, pad: number
+): boolean {
+	const minX = rect.minX - pad;
+	const maxX = rect.maxX + pad;
+	const minZ = rect.minZ - pad;
+	const maxZ = rect.maxZ + pad;
+	const inside = (x: number, z: number) => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+	if (inside(ax, az) || inside(bx, bz)) return true;
+	return (
+		segmentsIntersect(ax, az, bx, bz, minX, minZ, maxX, minZ) ||
+		segmentsIntersect(ax, az, bx, bz, maxX, minZ, maxX, maxZ) ||
+		segmentsIntersect(ax, az, bx, bz, maxX, maxZ, minX, maxZ) ||
+		segmentsIntersect(ax, az, bx, bz, minX, maxZ, minX, minZ)
+	);
 }
 
 /** XZ 평면 두 세그먼트 교차 여부 (끝점 접촉 포함) */

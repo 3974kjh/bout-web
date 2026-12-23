@@ -374,6 +374,7 @@
 		"fbUpgraded": "Upgraded",
 		"fbInsufficient": "Not enough coins",
 		"fbCap": "Build limit reached",
+		"fbBlocked": "Cannot build on a building",
 		"fbSpacing": "Too close to another structure",
 		"fbCoreFull": "Core HP is full",
 		"fbTooCloseCore": "Too close to the core",

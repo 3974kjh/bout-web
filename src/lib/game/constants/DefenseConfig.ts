@@ -15,19 +15,19 @@ export type DefenseWallOrientation = 'horizontal' | 'vertical';
 
 export const DEFENSE = {
 	/** 코어 */
-	coreMaxHp: 1500,
+	coreMaxHp: 1700,
 	coreRadius: 3.2,
 	coreRepairCost: 30,
-	coreRepairAmount: 180,
+	coreRepairAmount: 200,
 
 	/** 경제 (코인) */
 	startCoins: 90,
-	coinPerKill: 3,
-	coinPerKillScaleBonus: 2, // 큰 적(scale>=1.7) 추가
+	coinPerKill: 2,
+	coinPerKillScaleBonus: 1, // 큰 적(scale>=1.7) 추가
 	coinPerBossKill: 80,
-	waveClearRewardBase: 40,
-	waveClearRewardPerWave: 12,
-	noDamageBonus: 25,
+	waveClearRewardBase: 32,
+	waveClearRewardPerWave: 8,
+	noDamageBonus: 20,
 
 	/**
 	 * 건설 — 라운드 대기 상태의 2D 맵 설치 모드에서만, 탭한 공간에 즉시 설치.
@@ -69,10 +69,10 @@ export const DEFENSE = {
 		},
 		/** 대공 전용: 연사 빠름 + 사거리 김 */
 		antiair: {
-			cost: 45,
-			/** 가장 긴 사거리 — 코어 근처에서 넓은 하늘 커버 */
-			range: 33,
-			damage: 13,
+			cost: 50,
+			/** 가장 긴 사거리 — 코어 근처에서 넓은 하늘 커버 (진화+패드 61.7 < 스폰 링 66) */
+			range: 29,
+			damage: 12,
 			fireIntervalSec: 0.45,
 			projectileSpeed: 42,
 			splashRadius: 0,
@@ -148,9 +148,9 @@ export const DEFENSE = {
 		 * 강화 단계별 최대 체력/강화 비용/외형 배율 (index = level-1).
 		 */
 		levels: [
-			{ maxHp: 420, upgradeCost: 0, heightMult: 1, thicknessMult: 1 },
-			{ maxHp: 950, upgradeCost: 35, heightMult: 1.35, thicknessMult: 1.5 },
-			{ maxHp: 1800, upgradeCost: 70, heightMult: 1.7, thicknessMult: 2.1 }
+			{ maxHp: 500, upgradeCost: 0, heightMult: 1, thicknessMult: 1 },
+			{ maxHp: 1100, upgradeCost: 35, heightMult: 1.35, thicknessMult: 1.5 },
+			{ maxHp: 2100, upgradeCost: 70, heightMult: 1.7, thicknessMult: 2.1 }
 		],
 		/** 봉쇄 시 적이 벽을 공격할 때 초당 피해 = 적 attack × 이 값 */
 		damagePerAttackSec: 1.15,
@@ -185,7 +185,7 @@ export const DEFENSE = {
 	maxBuildRadius: 60,
 
 	/** 회수(철거) — 대기 상태 2D 맵에서 선택해 회수, 남은 체력 비율 비례 환급 */
-	reclaimRefundRatio: 0.95,
+	reclaimRefundRatio: 0.8,
 
 	/** 적 타겟팅 */
 	hunterRatio: 0.25,
@@ -200,7 +200,7 @@ export const DEFENSE = {
 	 * + 설치/고민 시간). 강제 종료 타이머는 없다.
 	 */
 	targetRunSec: 15 * 60,
-	spawnIntervalSec: 0.6,
+	spawnIntervalSec: 1.2,
 	spawnRingRadius: 66,
 	finalWave: 10,
 	bossEveryWaves: 5,
@@ -208,7 +208,7 @@ export const DEFENSE = {
 	 * 라운드가 이 시간을 넘기면 압박이 커진다: 스폰 간격 단축 +
 	 * 새로 나오는 적 체력/공격 증가 (상한 overtimeMaxBonus).
 	 */
-	overtimeStartSec: 75,
+	overtimeStartSec: 90,
 	overtimeSpawnIntervalMult: 0.55,
 	overtimeBonusPer10Sec: 0.03,
 	overtimeMaxBonus: 0.3
@@ -231,8 +231,8 @@ export interface DefenseWavePlan {
 /** 웨이브 번호 → 구성/강화 곡선. 최소 5웨이브 이상 성립하도록 완만하게 오른다. */
 export function defenseWavePlan(wave: number): DefenseWavePlan {
 	const w = Math.max(1, Math.floor(wave));
-	// 15분 목표: 스폰만으로 라운드가 늘어지지 않게 총량을 억제 (12→48)
-	const enemyCount = Math.min(12 + (w - 1) * 5, 48);
+	// 전투 12~15분 목표: 총량 16→64, 스폰 간격 1.2초와 함께 라운드 길이를 확보한다.
+	const enemyCount = Math.min(16 + (w - 1) * 6, 64);
 	const flyingRatio = Math.min(
 		DEFENSE.flying.ratioBase + (w - 1) * DEFENSE.flying.ratioPerWave,
 		DEFENSE.flying.ratioMax
@@ -290,7 +290,16 @@ export interface DefenseWallDesc {
 	refund: number;
 }
 
+export interface DefensePlacementBlocker {
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	topY: number;
+}
+
 export type DefensePlacementReason =
+	| 'blocked'
 	| 'insufficient'
 	| 'cap'
 	| 'spacing'
@@ -402,12 +411,33 @@ export function validateDefensePlacement(
 	turrets: readonly DefenseTurretDesc[],
 	walls: readonly DefenseWallDesc[],
 	coins: number,
-	opts?: { ignoreId?: number; free?: boolean }
+	opts?: { ignoreId?: number; free?: boolean; blockers?: readonly DefensePlacementBlocker[] }
 ): DefensePlacementReason | null {
 	// 이동(free)은 코인·상한 검사를 건너뛰고, 자기 자신(ignoreId)은 겹침으로 치지 않는다
 	if (!opts?.free && coins < defenseBuildCost(kind)) return 'insufficient';
 	if (Math.hypot(x, z) < DEFENSE.minCoreBuildDistance) return 'too-close-core';
 	if (Math.hypot(x, z) > DEFENSE.maxBuildRadius) return 'too-far';
+	// 건물/플랫폼 footprint와 겹치는 배치는 금지한다. 구조물 높이는 항상 지면(0)으로
+	// 결정되므로 플레이어 위치에 따라 건물 내부/지붕으로 들어가지 않는다.
+	for (const b of opts?.blockers ?? []) {
+		if (kind === 'wall') {
+			const seg = defenseWallSegment(x, z, orientation);
+			const pad = 0.6;
+			const overlaps =
+				Math.max(seg.ax, seg.bx) >= b.minX - pad &&
+				Math.min(seg.ax, seg.bx) <= b.maxX + pad &&
+				Math.max(seg.az, seg.bz) >= b.minZ - pad &&
+				Math.min(seg.az, seg.bz) <= b.maxZ + pad;
+			if (overlaps) return 'blocked';
+		} else if (
+			x >= b.minX - 1.2 &&
+			x <= b.maxX + 1.2 &&
+			z >= b.minZ - 1.2 &&
+			z <= b.maxZ + 1.2
+		) {
+			return 'blocked';
+		}
+	}
 
 	if (kind === 'wall') {
 		if (!opts?.free && walls.length >= DEFENSE.maxWalls) return 'cap';
@@ -474,6 +504,10 @@ export interface DefenseSnapshot {
 	turrets: DefenseTurretDesc[];
 	walls: DefenseWallDesc[];
 	pads: { x: number; z: number; occupied: boolean }[];
+	/** 건물/플랫폼 배치 차단 영역 (설치 UI와 엔진이 같은 검증 사용) */
+	blockers: DefensePlacementBlocker[];
+	/** 타워 사거리 카드 배율 — 배치 고스트 사거리에도 반영 */
+	turretRangeMult: number;
 	paths: {
 		points: { x: number; z: number }[];
 		blocked: boolean;

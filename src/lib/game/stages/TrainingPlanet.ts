@@ -108,6 +108,17 @@ export class TrainingPlanet implements StageQuery {
 		this.createAmbientProps(scene);
 	}
 
+	/** 디펜스 구조물 배치 차단/경로 탐색용 건물 footprint */
+	structureBlockers(): { minX: number; maxX: number; minZ: number; maxZ: number; topY: number }[] {
+		return this.obstacleBoxes.map((box) => ({
+			minX: box.min.x,
+			maxX: box.max.x,
+			minZ: box.min.z,
+			maxZ: box.max.z,
+			topY: box.max.y
+		}));
+	}
+
 	getGroundHeight(x: number, z: number, currentY: number, xzMargin = 0): number {
 		let best = 0;
 		const m = xzMargin;

@@ -21,6 +21,12 @@ export class Projectile {
 
 	/** 플레이어 미사일 전용 */
 	isPlayer: boolean;
+	/** 명중 판정 출처 — 타워 탄은 플레이어 카드 효과를 받지 않는다 */
+	source: 'player' | 'turret' | 'enemy' = 'enemy';
+	/** 타워 탄 대상 필터 (null=공중·지상 모두) */
+	targetFlying: boolean | null = null;
+	/** 명중 반경 배율 (플레이어 대형 미사일 카드와 분리) */
+	hitRadiusScale = 1;
 	pierceLeft: number;
 	/** 코어 디펜스 타워 속성 (기본값이면 없음) */
 	splashRadius = 0;
@@ -59,6 +65,8 @@ export class Projectile {
 	) {
 		this.damage = damage;
 		this.isPlayer = isPlayer;
+		this.source = isPlayer ? 'player' : 'enemy';
+		this.hitRadiusScale = scale;
 		this.pierceLeft = pierceLeft;
 		this.homingTarget = homingTarget;
 		this.homingStrength = 4.5;
@@ -127,6 +135,16 @@ export class Projectile {
 	): void {
 		this.damage = damage;
 		this.isPlayer = false;
+		this.source = 'enemy';
+		this.targetFlying = null;
+		this.hitRadiusScale = 1;
+		this.splashRadius = 0;
+		this.splashDamageRatio = 0;
+		this.slowFactor = 1;
+		this.slowDurationMs = 0;
+		this.chainCount = 0;
+		this.chainRange = 0;
+		this.chainDamageRatio = 0;
 		this.pierceLeft = 0;
 		this.homingTarget = null;
 		this.velocity.copy(dir.clone().normalize().multiplyScalar(speed));

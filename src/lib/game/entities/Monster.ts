@@ -64,17 +64,21 @@ export class Monster {
 	private blobShadow: THREE.Mesh | null = null;
 	private flyPhase = Math.random() * Math.PI * 2;
 	// 상태이상: 감속 (대공 타워). 중첩은 곱연산 없이 가장 강한 것만, 지속시간 갱신
-	private slowFactor = 1;
-	private slowMsLeft = 0;
+	private slows: { factor: number; msLeft: number }[] = [];
 
 	/** 감속 부여 — 더 강한 감속이 우선하고 지속시간은 갱신된다 */
 	applySlow(factor: number, durationMs: number): void {
-		if (factor < this.slowFactor || this.slowMsLeft <= 0) this.slowFactor = factor;
-		this.slowMsLeft = Math.max(this.slowMsLeft, durationMs);
+		const existing = this.slows.find((slow) => slow.factor === factor);
+		if (existing) existing.msLeft = Math.max(existing.msLeft, durationMs);
+		else this.slows.push({ factor, msLeft: durationMs });
 	}
 
 	get isSlowed(): boolean {
-		return this.slowMsLeft > 0;
+		return this.slows.length > 0;
+	}
+
+	private get slowFactor(): number {
+		return this.slows.reduce((best, slow) => Math.min(best, slow.factor), 1);
 	}
 	/** 링 기본 로컬 Y (발밑 기준) — surface 보정은 매 프레임 더함 */
 	private dangerRingBaseY = 0;
@@ -210,13 +214,19 @@ export class Monster {
 		targetPos: THREE.Vector3,
 		stage: StageQuery,
 		frameTag = 0,
-		opts?: { speedMult?: number; attackRange?: number }
-	): void {
-		if (this.slowMsLeft > 0) {
-			this.slowMsLeft -= dt * 1000;
-			if (this.slowMsLeft <= 0) this.slowFactor = 1;
+		opts?: {
+			speedMult?: number;
+			attackRange?: number;
+			stuckEscapeMode?: 'teleport' | 'sidestep' | 'none';
+			canRangedAttack?: boolean;
+			allowBossRangedAttack?: boolean;
 		}
-		const speedMult = (opts?.speedMult ?? 1) * (this.slowMsLeft > 0 ? this.slowFactor : 1);
+	): void {
+		if (this.slows.length > 0) {
+			for (const slow of this.slows) slow.msLeft -= dt * 1000;
+			this.slows = this.slows.filter((slow) => slow.msLeft > 0);
+		}
+		const speedMult = (opts?.speedMult ?? 1) * this.slowFactor;
 		const attackRange = opts?.attackRange ?? this.config.attackRange;
 		if (this.hp <= 0) return;
 		const ms = dt * 1000;
@@ -231,7 +241,7 @@ export class Monster {
 				this.parts.bodyMat.emissive.setHex(0x000000);
 				this.parts.bodyMat.emissiveIntensity = 0;
 			}
-		} else if (this.slowMsLeft > 0) {
+		} else if (this.isSlowed) {
 			this.parts.bodyMat.emissive.setHex(0x1166aa);
 			this.parts.bodyMat.emissiveIntensity = 0.85;
 		} else if (this.parts.bodyMat.emissiveIntensity !== 0) {
@@ -257,64 +267,68 @@ export class Monster {
 				break;
 
 		case 'chase': {
+			const canRangedAttack = opts?.canRangedAttack ?? true;
 			if (dist < attackRange) {
-				// 보스는 근접 공격 없이 AOE만 — attack 상태 전환 건너뜀
-				if (!this.config.isBoss) {
+				const bossRanged = this.config.isBoss && this.config.isRanged && opts?.allowBossRangedAttack;
+				if ((!this.config.isBoss || bossRanged) && (!this.config.isRanged || canRangedAttack)) {
 					this.moveVel.set(0, 0, 0);
 					this.changeState(this.config.isRanged ? 'rangedAttack' : 'attack');
 					break;
 				}
 			}
-		if (!this.config.isFlying) {
-			// 끼임 감지: 0.5초마다 이동 거리 체크
-			this.stuckTimer += ms;
-			if (this.stuckTimer >= 500) {
-				this.stuckTimer = 0;
-				const moved = this.group.position.distanceTo(this.stuckPos);
-				if (moved < 0.3) {
-					this.stuckCount++;
-					if (this.stuckCount >= 3) {
-						// 3회 연속 끼임 → 플레이어 주변 안전 위치로 텔레포트
-						const tpAngle = Math.random() * Math.PI * 2;
-						const tpDist  = this.config.attackRange * 1.5 + Math.random() * 6;
-						this.group.position.set(
-							targetPos.x + Math.cos(tpAngle) * tpDist,
-							0,
-							targetPos.z + Math.sin(tpAngle) * tpDist
-						);
-						this.stuckCount = 0;
-						this.escapeMsLeft = 0;
-					} else {
-						// 8방향 중 가장 이동 가능한 방향 선택
-						const toPlayer = Math.atan2(dz, dx);
-						let bestAngle = toPlayer;
-						let bestFreedom = -1;
-						for (let k = 0; k < 8; k++) {
-							const testAngle = toPlayer + (k * Math.PI / 4);
-							const testX = this.group.position.x + Math.cos(testAngle) * 0.8;
-							const testZ = this.group.position.z + Math.sin(testAngle) * 0.8;
-							const resolved = stage.resolveMovement(
-								this.group.position.x, this.group.position.z,
-								testX, testZ, this.group.position.y
+			const stuckMode = opts?.stuckEscapeMode ?? 'teleport';
+			if (!this.config.isFlying && stuckMode !== 'none') {
+				this.stuckTimer += ms;
+				if (this.stuckTimer >= 500) {
+					this.stuckTimer = 0;
+					const moved = this.group.position.distanceTo(this.stuckPos);
+					if (moved < 0.3) {
+						this.stuckCount++;
+						if (this.stuckCount >= 3 && stuckMode === 'teleport') {
+							const tpAngle = Math.random() * Math.PI * 2;
+							const tpDist = this.config.attackRange * 1.5 + Math.random() * 6;
+							this.group.position.set(
+								targetPos.x + Math.cos(tpAngle) * tpDist,
+								0,
+								targetPos.z + Math.sin(tpAngle) * tpDist
 							);
-							const freedom = Math.abs(resolved.x - this.group.position.x) + Math.abs(resolved.z - this.group.position.z);
-							if (freedom > bestFreedom) {
-								bestFreedom = freedom;
-								bestAngle = testAngle;
+							this.stuckCount = 0;
+							this.escapeMsLeft = 0;
+						} else {
+							if (this.stuckCount >= 3) this.stuckCount = 0;
+							const toPlayer = Math.atan2(dz, dx);
+							let bestAngle = toPlayer;
+							let bestFreedom = -1;
+							for (let k = 0; k < 8; k++) {
+								const testAngle = toPlayer + (k * Math.PI) / 4;
+								const testX = this.group.position.x + Math.cos(testAngle) * 0.8;
+								const testZ = this.group.position.z + Math.sin(testAngle) * 0.8;
+								const resolved = stage.resolveMovement(
+									this.group.position.x,
+									this.group.position.z,
+									testX,
+									testZ,
+									this.group.position.y
+								);
+								const freedom =
+									Math.abs(resolved.x - this.group.position.x) +
+									Math.abs(resolved.z - this.group.position.z);
+								if (freedom > bestFreedom) {
+									bestFreedom = freedom;
+									bestAngle = testAngle;
+								}
 							}
+							this.escapeAngle = bestAngle;
+							this.escapeMsLeft = 400 + Math.random() * 400;
 						}
-						this.escapeAngle = bestAngle;
-						this.escapeMsLeft = 400 + Math.random() * 400;
+					} else {
+						this.stuckCount = Math.max(0, this.stuckCount - 1);
 					}
-				} else {
-					this.stuckCount = Math.max(0, this.stuckCount - 1);
+					this.stuckPos.copy(this.group.position);
 				}
-				this.stuckPos.copy(this.group.position);
 			}
-
 			let moveDir: THREE.Vector3;
-			if (this.escapeMsLeft > 0) {
-				// 탈출 방향으로 이동
+			if (!this.config.isFlying && this.escapeMsLeft > 0) {
 				this.escapeMsLeft -= ms;
 				moveDir = new THREE.Vector3(Math.cos(this.escapeAngle), 0, Math.sin(this.escapeAngle));
 			} else {
@@ -325,7 +339,6 @@ export class Monster {
 			moveX = this.moveVel.x * dt;
 			moveZ = this.moveVel.z * dt;
 			this.lookAtTarget(targetPos);
-		}
 			break;
 		}
 
@@ -364,7 +377,8 @@ export class Monster {
 
 			case 'rangedAttack': {
 				this.lookAtTarget(targetPos);
-			if (dist < 2.8) {
+				if (opts?.canRangedAttack === false) { this.changeState('chase'); break; }
+			if (dist < 2.8 && !this.config.isBoss) {
 				this.changeState('chase');
 			} else if (dist > this.config.detectionRange * 1.4) {
 					this.changeState('idle');
@@ -403,7 +417,7 @@ export class Monster {
 			// 벽/지형 위를 통과 — XZ만 이동하고 높이는 호버링
 			this.group.position.x += moveX;
 			this.group.position.z += moveZ;
-			this.flyPhase += dt * 9 * (this.slowMsLeft > 0 ? 0.55 : 1);
+			this.flyPhase += dt * 9 * (this.isSlowed ? 0.55 : 1);
 			const flyH = this.config.flyHeight ?? 5.2;
 			this.group.position.y = flyH + Math.sin(this.flyPhase * 0.55) * 0.28;
 			const flap = Math.sin(this.flyPhase) * 0.65;

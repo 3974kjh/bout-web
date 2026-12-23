@@ -254,6 +254,8 @@ export function getRandomCards(
 	const pool: UpgradeCardDef[] = [];
 	for (const card of catalog) {
 		let weight = card.rarity === 'epic' ? 1 : card.rarity === 'rare' ? 3 : 6;
+		// 디펜스 전용 카드는 타워 빌드 선택지가 되도록 등장 가중치를 높인다.
+		if (includeDefense && DEFENSE_UPGRADES.some((d) => d.id === card.id)) weight *= 2;
 		if (favor.has(card.id)) weight += 10;
 		for (let i = 0; i < weight; i++) pool.push(card);
 	}
